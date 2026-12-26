@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import http from 'node:http'
+import { gzipSync, gunzipSync } from 'node:zlib'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -16,6 +17,9 @@ describe('static serving', () => {
       '<!doctype html><title>KUO</title><!-- MARK-XYZ -->',
     )
     fs.writeFileSync(path.join(dir, 'logo.svg'), '<svg></svg>')
+    fs.writeFileSync(path.join(dir, 'app.aabbccdd.js'), 'const app = true')
+    fs.writeFileSync(path.join(dir, 'app.aabbccdd.js.gz'), gzipSync('const app = true'))
+    fs.writeFileSync(path.join(dir, 'app.12345678.css'), 'body {}')
     process.env.KUO_DIST_DIR = dir
     const { createServer } = await import('./index.js')
     server = createServer()
@@ -28,18 +32,19 @@ describe('static serving', () => {
     if (dir) fs.rmSync(dir, { recursive: true, force: true })
   })
 
-  function get(reqPath) {
+  function get(reqPath, headers = {}, method = 'GET') {
     return new Promise((resolve, reject) => {
-      const req = http.get({ port, path: reqPath }, (res) => {
-        let body = ''
-        res.setEncoding('utf8')
-        res.on('data', (d) => (body += d))
+      const req = http.get({ port, path: reqPath, headers, method }, (res) => {
+        const chunks = []
+        res.on('data', (d) => chunks.push(d))
         res.on('end', () =>
           resolve({
             status: res.statusCode,
             type: res.headers['content-type'],
             cache: res.headers['cache-control'],
-            body,
+            headers: res.headers,
+            raw: Buffer.concat(chunks),
+            body: Buffer.concat(chunks).toString(),
           }),
         )
       })
@@ -74,5 +79,48 @@ describe('static serving', () => {
     expect(r.status).toBe(200)
     expect(r.type).toContain('image/svg+xml')
     expect(r.body).toContain('<svg>')
+  })
+
+  it('serves precompressed hashed assets and respects gzip opt-out', async () => {
+    const gzip = await get('/app.aabbccdd.js?v=1', { 'accept-encoding': 'br, gzip;q=0.8' })
+    expect(gzip.status).toBe(200)
+    expect(gzip.headers['content-encoding']).toBe('gzip')
+    expect(gzip.headers.vary).toBe('Accept-Encoding')
+    expect(gzip.type).toContain('javascript')
+    expect(gzip.cache).toContain('immutable')
+    expect(gunzipSync(gzip.raw).toString()).toBe('const app = true')
+    const raw = await get('/app.aabbccdd.js', { 'accept-encoding': 'gzip;q=0, br' })
+    expect(raw.headers['content-encoding']).toBeUndefined()
+    expect(raw.body).toBe('const app = true')
+    expect(raw.headers.etag).not.toBe(gzip.headers.etag)
+    const css = await get('/app.12345678.css', { 'accept-encoding': 'gzip' })
+    expect(css.cache).toContain('immutable')
+    expect(css.headers['content-encoding']).toBeUndefined()
+    expect(css.body).toBe('body {}')
+  })
+
+  it('never marks a fallback shell immutable, even for a missing hashed script', async () => {
+    const r = await get('/app.aaaaaaaa.js', { 'accept-encoding': 'gzip' })
+    expect(r.type).toContain('text/html')
+    expect(r.cache).toBe('no-cache')
+    expect(r.headers['content-encoding']).toBeUndefined()
+    expect(r.body).toContain('MARK-XYZ')
+  })
+
+  it('revalidates the shell and returns metadata alone for HEAD', async () => {
+    const first = await get('/')
+    const cached = await get('/rooms/testing', { 'if-none-match': first.headers.etag })
+    expect(cached.status).toBe(304)
+    expect(cached.body).toBe('')
+    const head = await get('/index.html', {}, 'HEAD')
+    expect(head.status).toBe(200)
+    expect(head.headers['content-length']).toBe(String(first.raw.length))
+    expect(head.body).toBe('')
+    expect((await get('/logo.svg')).cache).toBe('no-cache')
+  })
+
+  it('handles malformed URL encoding without interrupting subsequent requests', async () => {
+    expect((await get('/%')).status).toBe(400)
+    expect((await get('/')).status).toBe(200)
   })
 })

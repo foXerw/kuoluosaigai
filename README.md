@@ -11,6 +11,7 @@
 - **开机序列 + 接入动画**：打字机式终端日志 + 闪烁光标；Enter 键 / 点击任意处触发，自上而下扫描线 wipe 露出主界面（三态相位 `boot → wiping → shell`，reduced-motion 直达终态）
 - **4 个随机频道**：SETSUBUN(绿) / NEBULA(青) / MAGENTA(品红) / AMBER(琥珀)，sessionStorage 持久，刷新不跳变；状态栏 🔄 RESHUFFLE 一键换频，主色经 CSS 变量 全局注入
 - **真匿名聊天室**：Node + WebSocket 自托管后端，随机昵称（不可自选）、频道徽章、纯文本 + 限速(10/min) + 长度截断(280)、真实在线计数、断线退避重连
+- **长对话**：首页待机显示 STANDBY，入房后才显示真实在线人数。聊天列表达到上限后继续跟随新消息。向上翻阅时保持阅读位置，点「↓ 回到最新」恢复跟随。
 - **多聊天室**：房间 = 6 位 `[a-z0-9]` 短码 ID，除此之外零元数据。四个公共房承接抽签落地；抽屉里可新建私房（复制 ID 邀友）、按 ID 加入（未知 ID 拒绝——碰运气需要运气）、从列表移除。服务器没有房间目录、不可搜索；聊天记录**不落服务器**——记忆存在在场者的浏览器里，新人进入向在场者索取并多数派合并，最后一人离开，这段共同记忆就此消亡。护栏：100 人/房、历史 200 条/份、浏览器 LRU 20 房×500 条、输错 ID 10 次/分、建房 5 间/分、切房 20 次/分。站内 RULES 页向用户讲明全部规则
 - **个人 AI Bot（BOT DECK）**：顶栏 BOT 入口开控制台——自建「人格卡」（名字/性格/话痨度/温度等），每个 bot 以匿名参与者连进你指定的房间，按拟人节奏接话与发起闲聊（概率分档、思考/打字延迟、小时预算、rate 限频退避、随机 AFK）。AI 服务商自配：DeepSeek/Kimi/OpenRouter 预设或任意 OpenAI 兼容 baseUrl，**API key 只存你本机浏览器（localStorage），页面代码直连服务商**，聊天服务器不经手。同机多标签用租约心跳互斥，保证同一 bot 只在一处跑；**关标签页即停**：dispose 停全部 runner、释放租约、冲刷 token 用量。同房多 bot 按「家族」协调（对话预算共享视角、房间级闲置发起调度）。**P4 拟人化**：上下文压成 transcript 单条、注入公开贴吧真实短句 few-shot，按人似分布抽目标字数，允许模型选择沉默，一条输出可拆 2–4 条间隔发送；静默窗内被点名会进入「迷糊层」（更慢、更短、不拆段）。**P3 远端 deck**：BOT DECK 头部可切换「本浏览器 / 已配对 daemon 设备」，在手机上用 `saigai-bot pair` 的 6 位码接管常驻设备；远端只能看到 keyHint，API key 永不进中继
 - **聊天室 favicon**：深蓝底、白色开口圆环和亮蓝色圆点
@@ -43,7 +44,7 @@ echo "VUE_APP_WS_URL=ws://localhost:8081" > .env.local
 打开两个浏览器窗口访问前端，各自经开机序列 → 进入聊天室，即可看到对方加入 / 发言 / 在线数变化；一边 `[+ NEW]` 建个私房、把 6 位 ID 粘给另一边加入，再切回公共房切回来——历史记录仍在（P2P 记忆）。
 
 ```bash
-npm test               # 前端 + 后端全量（现 851 个：客户端 495 + 服务端 88 + daemon 268，含纯 Node e2e）
+npm test               # 浏览器端、聊天服务与 daemon 全量测试，含纯 Node e2e
 npm run build          # 生产构建，产物在 dist/
 ```
 
@@ -76,6 +77,8 @@ npm run build
 npm start            # 默认 http/ws://localhost:8080，平台用 PORT 环境变量指定端口
 ```
 
+默认 `npm run build` 会为带内容哈希的 JS 和 CSS 同时生成 `.gz` 文件。统一服务会按浏览器的 `Accept-Encoding` 选择版本，缺少压缩文件时仍能使用原始文件。带哈希的资源可缓存一年，HTML 和 SPA 回退每次重新验证。若自行托管静态文件，请保留原始文件并按托管平台配置压缩。
+
 前端打开后**无需配置 `.env`**：未注入 `VUE_APP_WS_URL` 时，WS 端点按页面同源推导（`ws(s)://<同 host:port>`），与同进程后端自动连通。若要把前后端拆到不同域名托管，构建时注入 `VUE_APP_WS_URL=wss://你的后端域名` 覆盖同源默认即可。
 
 > 纯静态平台（Netlify / Vercel / Cloudflare Pages）不跑 `npm start`，只用 `npm run build` 的 `dist/`；此时聊天后端需在能跑 Node 的平台单独托管，并用上面的环境变量指过去。
@@ -101,7 +104,8 @@ Tunnel 出口。
 ```
 server/
   index.js                # Node+ws 聊天服务：多房间路由/昵称/限速/截断/历史中继/护栏
-  rooms.js                # 房间 ID 注册表：genRoomId + append-only 落盘（唯一持久化）
+  static.js               # 异步静态服务、预压缩文件协商与缓存策略
+  rooms.js                # 房间 ID 注册表：genRoomId + append-only 落盘
   start.js                # 入口，读 PORT 启动
 src/
   theme/channels.js       # 4 频道定义 + 抽签/重抽/公共房 ID 映射
@@ -137,7 +141,7 @@ packages/bot-core/        # kuoluosaigai-bot-core：浏览器面板与未来 sai
   prompt.js               # 人格+房间上下文 → OpenAI chat/completions messages
   llm.js                  # OpenAI 兼容客户端：原生 fetch + AbortController，错误分流
   buffer.js               # 观战/上下文环形缓冲（浅拷贝读出，防污染）
-  historyMerge.js         # P2P 历史多数派合并（自 src/chat/ 随 core 搬入，见 spec §7.1）
+  historyMerge.js         # P2P 历史收集和多数派合并，浏览器与 bot 共用。每窗口同一连接最多一份，合计最多 12 份，每份最多 200 条
   timing.js              # bot tick / 跨标签租约心跳的 HEARTBEAT_MS 唯一权威定义（`server/index.js` 同名常量属 WS keepalive 域、值 30000，勿混）
 ```
 
