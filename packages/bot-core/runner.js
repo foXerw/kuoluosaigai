@@ -40,10 +40,9 @@ import { buildSystemPrompt, buildMessages, buildTranscriptMessages, clampText } 
 import { planReply, sampleTargetLength, HUMANIZE_DEFAULTS } from './humanize.js'
 import { chatCompletion, LlmError } from './llm.js'
 import { createBotConnection } from './connection.js'
-import { mergeHistory } from './historyMerge.js'
+import { mergeHistory, collectHistoryResponse, HISTORY_RES_MAX } from './historyMerge.js'
 
 const HISTORY_WINDOW_MS = 2000 // 与 useChat 同值：history-res 收集窗口
-const HISTORY_RES_MAX = 200 // B2：合并/应答上限
 const JOIN_RETRY_MS = 1000 // B5：join-error 重试间隔
 const JOIN_RETRY_MAX = 3 // B5：至多重试 3 次（第 4 个 join-error 停用）
 const RATE_STOP_AT = 3 // B4：连续 3 个 rate 停用亮红
@@ -184,6 +183,7 @@ export function createBotRunner({
     const responses = []
     const timer = setTimeout(() => {
       histWindow = null
+      if (!responses.length) return
       const merged = mergeHistory(buffer.all(), responses, { maxPerRoom: HISTORY_RES_MAX })
       buffer.replace(merged)
       rev += 1
@@ -467,7 +467,7 @@ export function createBotRunner({
         if (!histWindow) return // 迟到（窗口已关）响应
         if (frame.roomId !== connection.currentRoomId) return // Review Focus 4：跨房污染
         if (frame.roomId !== histWindow.roomId) return
-        histWindow.responses.push(frame)
+        collectHistoryResponse(histWindow.responses, frame, selfId)
         return
       // presence/join/leave/counts/created/error/未知帧：静默忽略（同 v1，bot 无系统行视图）
     }

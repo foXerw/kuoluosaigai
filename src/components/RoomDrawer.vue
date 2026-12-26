@@ -2,6 +2,7 @@
   <aside class="drawer">
     <div class="drawer__head">
       <span class="drawer__title">▚ ROOMS</span>
+      <button class="drawer__close" aria-label="关闭房间列表" @click="$emit('close')">✕</button>
     </div>
 
     <div class="drawer__body">
@@ -65,7 +66,7 @@ export default {
     counts: { type: Object, default: () => ({}) }, // roomId → 在线数（缺 key 显示 --）
     notice: { type: String, default: '' }, // '' | 'NO SUCH ROOM' | ...
   },
-  emits: ['join', 'create', 'remove'],
+  emits: ['join', 'create', 'remove', 'close'],
   setup(props, { emit }) {
     const idDraft = ref('')
     const copiedId = ref('')
@@ -179,7 +180,7 @@ export default {
   right: 0;
   bottom: 0;
   z-index: 90;
-  width: 280px;
+  width: min(280px, 100%);
   background: #061006;
   color: var(--app-color, #39ff14);
   font-family: var(--app-mono);
@@ -187,7 +188,16 @@ export default {
   display: flex;
   flex-direction: column;
 }
+.drawer__close {
+  background: none;
+  border: 1px solid currentColor;
+  padding: 4px 8px;
+  cursor: pointer;
+}
 .drawer__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   padding: 10px 16px;
   border-bottom: 1px solid #1f2a1f;
   font-size: 12px;

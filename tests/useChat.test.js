@@ -356,6 +356,37 @@ describe('useChat', () => {
       expect(c.messages.value.map((m) => m.text)).toEqual(['old1', 'old2', 'live-now']) // ts 升序
     })
 
+    it('does not let one peer fill the response window or cast extra votes', async () => {
+      vi.useFakeTimers()
+      const c = mountChat().vm.c
+      c.connect('nebula')
+      await vi.advanceTimersByTimeAsync(0)
+      const s = lastSocket()
+      s.emit({ type: 'joined', roomId: 'nebula', online: 3, selfId: 1 })
+      const solo = msg('solo', 1, 'nebula', 'solo')
+      const shared = msg('shared', 2, 'nebula', 'shared')
+      const reply = (from, messages) => s.emit({ type: 'history-res', roomId: 'nebula', from, messages })
+      for (let i = 0; i < 20; i++) reply(2, [solo, shared])
+      reply(3, [shared])
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(c.messages.value).toEqual([shared])
+    })
+
+    it('removing a room clears system lines and cancels its pending history', async () => {
+      vi.useFakeTimers()
+      const c = mountChat().vm.c
+      c.connect('abc123')
+      await vi.advanceTimersByTimeAsync(0)
+      const s = lastSocket()
+      s.emit({ type: 'joined', roomId: 'abc123', online: 2, selfId: 1 })
+      s.emit({ type: 'leave', roomId: 'abc123', nick: 'ANON-PEER', ts: 1 })
+      s.emit({ type: 'history-res', roomId: 'abc123', from: 2, messages: [msg('old', 2, 'abc123', 'old')] })
+      c.removeRoom('abc123')
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(c.messages.value).toEqual([])
+      expect(c.cache.get('abc123')).toEqual([])
+    })
+
     it('adopts only ids backed by >=2 responders when two respond', async () => {
       vi.useFakeTimers()
       const w = mountChat()

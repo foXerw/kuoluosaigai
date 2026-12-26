@@ -1,5 +1,5 @@
 import { ref, computed, onBeforeUnmount } from 'vue'
-import { mergeHistory } from 'kuoluosaigai-bot-core'
+import { mergeHistory, collectHistoryResponse, HISTORY_RES_MAX } from 'kuoluosaigai-bot-core'
 import { createRoomCache } from '../chat/roomCache'
 import { loadRooms, addRoom, removeRoom as removeStoredRoom } from '../chat/roomList'
 
@@ -7,9 +7,6 @@ const BACKOFF = [1000, 2000, 5000]
 const NICK_KEY = 'kuoluosaigai:nick'
 const NICK_RE = /^ANON-[A-HJ-NP-Z2-9]{4}$/ // 与服务端 NICK_CHARS 一致（剔除 O/I/0/1）
 const HISTORY_WINDOW_MS = 2000 // spec §7：history-res 收集窗口
-const HISTORY_RES_MAX = 200 // spec §7：历史响应每份上限（服务器同样硬截断，这里先自律）
-// 2s 窗口内最多保留多少份响应：同房攻击者可以无限灌 history-res，不能让它们全进内存。
-const HISTORY_RESPONSES_MAX = 12
 const NOTICE_MS = 5000 // joinNotice 自动清除
 // 每房本会话系统行封顶（丢最旧）：对应服务端切房成功节流 switchLimit=20/60s——
 // 高频 ping-pong 切房时两房的 join/leave/presence/rate 会持续灌入 sysByRoom，无界增长会冻死标签页
@@ -49,7 +46,7 @@ export function useChat(url, { badge = '' } = {}) {
   const cache = createRoomCache() // 默认 20 房 × 500 条（spec §7），只存用户消息帧
   // 本会话瞬时系统帧（join/leave/消息限速 rate）按房分桶，不进缓存：
   // spec §5.2 历史 = 消息，系统行不属于 P2P 历史，随会话生灭
-  const sysByRoom = new Map()
+  const sysByRoom = createRoomCache({ maxPerRoom: SYS_PER_ROOM_MAX }) // 同样只留最近 20 房
 
   let ws = null
   let retries = 0
@@ -68,14 +65,19 @@ export function useChat(url, { badge = '' } = {}) {
     const room = currentRoom.value
     if (!room) return []
     const cached = cache.get(room)
-    const sys = sysByRoom.get(room) || []
+    const sys = sysByRoom.get(room)
     return [...cached, ...sys].sort((a, b) => (a.ts || 0) - (b.ts || 0))
   })
 
   function sendFrame(frame) {
-    if (status.value !== 'open' || !ws) return false
-    ws.send(JSON.stringify(frame))
-    return true
+    // readyState 可能在 close 事件派发前先进入 CLOSING，届时 send 会静默丢弃。
+    if (status.value !== 'open' || ws?.readyState !== 1) return false
+    try {
+      ws.send(JSON.stringify(frame))
+      return true
+    } catch {
+      return false
+    }
   }
 
   function setNotice(text) {
@@ -88,14 +90,7 @@ export function useChat(url, { badge = '' } = {}) {
   }
 
   function pushSys(roomId, frame) {
-    let arr = sysByRoom.get(roomId)
-    if (!arr) {
-      arr = []
-      sysByRoom.set(roomId, arr)
-    }
-    arr.push(frame) // 帧只读引用存储，绝不原地修改（与 historyMerge/roomCache 共享引用）
-    // roomCache 同风格封顶：超长丢最旧，保留最新
-    if (arr.length > SYS_PER_ROOM_MAX) arr.splice(0, arr.length - SYS_PER_ROOM_MAX)
+    sysByRoom.append(roomId, frame)
     cacheRev.value += 1
   }
 
@@ -110,6 +105,7 @@ export function useChat(url, { badge = '' } = {}) {
     const responses = []
     const timer = setTimeout(() => {
       histWindow = null
+      if (!responses.length) return
       // 到点按开窗时的房间合并；responses 里的帧只读（mergeHistory 只取 .messages）。
       // 每房上限不在这里重复定义：mergeHistory 与 roomCache.replace 的默认 500 即唯一护栏常量（计划 Global Constraints）
       const merged = mergeHistory(cache.get(roomId), responses)
@@ -132,6 +128,7 @@ export function useChat(url, { badge = '' } = {}) {
     selfId.value = frame.selfId
     online.value = frame.online
     cache.touch(frame.roomId)
+    sysByRoom.touch(frame.roomId)
     rooms.value = addRoom(frame.roomId) // 持久化尽力而为：以返回列表为准（配额失败也不丢会话内列表）
     // 切房/重进一律取消旧窗口（已收集的响应作废——重进该房会重新请求）
     closeHistoryWindow()
@@ -164,10 +161,7 @@ export function useChat(url, { badge = '' } = {}) {
     // 迟到（窗口已关）的响应同样被 !histWindow 挡下
     if (frame.roomId !== currentRoom.value) return
     if (frame.roomId !== histWindow.roomId) return
-    if (histWindow.responses.length >= HISTORY_RESPONSES_MAX) return
-    // 防御：恶意/损坏响应不得把超大数组或非对象条目带进合并（服务器已截，这里是客户端半）。
-    const messages = Array.isArray(frame.messages) ? frame.messages.slice(-HISTORY_RES_MAX) : []
-    histWindow.responses.push({ ...frame, messages })
+    collectHistoryResponse(histWindow.responses, frame, selfId.value)
   }
 
   function handleRate(frame) {
@@ -307,7 +301,7 @@ export function useChat(url, { badge = '' } = {}) {
   }
 
   function send(text) {
-    sendFrame({ type: 'message', text, badge })
+    return sendFrame({ type: 'message', text, badge })
   }
 
   function refreshCounts(ids = rooms.value) {
@@ -318,6 +312,8 @@ export function useChat(url, { badge = '' } = {}) {
   function removeRoom(roomId) {
     const next = removeStoredRoom(roomId) // 公共房 id 原样拒绝（返回列表仍含该 id）
     if (!next.includes(roomId)) {
+      if (histWindow?.roomId === roomId) closeHistoryWindow()
+      sysByRoom.drop(roomId)
       cache.drop(roomId) // 真的移除了才丢缓存
       cacheRev.value += 1
     }

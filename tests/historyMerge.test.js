@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { mergeHistory } from 'kuoluosaigai-bot-core'
+import { mergeHistory, collectHistoryResponse } from 'kuoluosaigai-bot-core'
 
 // 消息帧形状（Task 2/3 合同）：{ id, ts, roomId, nick, badge, text }
 function msg(id, ts, extra = {}) {
@@ -9,6 +9,32 @@ function msg(id, ts, extra = {}) {
 function ids(list) {
   return list.map((m) => m.id)
 }
+
+describe('collectHistoryResponse', () => {
+  it('caps the window at 12 distinct peers and keeps their last 200 messages', () => {
+    const responses = []
+    const messages = Array.from({ length: 205 }, (_, i) => msg('h' + i, i))
+    for (let from = 1; from <= 15; from++) {
+      collectHistoryResponse(responses, { from, messages, roomId: 'room-a' }, 1)
+    }
+    expect(responses).toHaveLength(12)
+    expect(responses[0].from).toBe(2)
+    expect(responses[0].messages).toEqual(messages.slice(-200))
+  })
+
+  it('ignores malformed entries, system lines and nested messages for another room', () => {
+    const responses = []
+    const frame = { roomId: 'room-a', from: 7 }
+    collectHistoryResponse(responses, { ...frame, messages: [null, msg('bad', {})] }, 1)
+    expect(responses).toEqual([])
+    const messages = [
+      msg('ok', 1), msg('foreign', 1, { roomId: 'other' }),
+      msg('system', 2, { type: 'join' }), msg('invalid', 3, { text: [] }),
+    ]
+    collectHistoryResponse(responses, { ...frame, messages }, 1)
+    expect(responses).toEqual([{ from: 7, messages: [messages[0]] }])
+  })
+})
 
 describe('mergeHistory', () => {
   it('单响应者：全采纳，按 ts 升序并入 existing', () => {

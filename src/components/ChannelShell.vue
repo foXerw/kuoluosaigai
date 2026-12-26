@@ -9,7 +9,7 @@
       <CenterGate :color="channel.color" @enter="$emit('enter')" />
     </main>
     <footer class="shell__status">
-      <span class="shell__online">● {{ online }} online</span>
+      <span class="shell__online">● STANDBY</span>
       <span class="shell__clock">{{ clock }}</span>
       <span class="shell__actions">
         <button class="shell__botdeck" @click="$emit('botdeck')">🤖 BOT DECK</button>
@@ -32,7 +32,6 @@ export default {
   emits: ['enter', 'reshuffle', 'botdeck'],
   data() {
     return {
-      online: 1 + Math.floor(Math.random() * 99),
       clock: '',
       timer: null,
     }
@@ -63,6 +62,7 @@ export default {
 .shell {
   position: relative;
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   color: var(--app-color);
@@ -96,5 +96,11 @@ export default {
   font-family: var(--app-mono);
   padding: 4px 10px;
   cursor: pointer;
+}
+@media (max-width: 540px) {
+  .shell__top, .shell__status { padding: 16px; gap: 14px 8px; letter-spacing: 1px; }
+  .shell__status { flex-wrap: wrap; }
+  .shell__actions { width: 100%; }
+  .shell__actions button { flex: 1; padding: 10px 4px; }
 }
 </style>

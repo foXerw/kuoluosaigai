@@ -2,6 +2,25 @@
 // 把多个同房响应者的 history-res 记录并入本地缓存。纯函数，无副作用，不依赖 Vue。
 // 输入已是同房间消息，本模块不处理 roomId。
 
+export const HISTORY_RES_MAX = 200
+const HISTORY_RESPONSES_MAX = 12
+
+// 浏览器与 daemon 共用。外层已校验当前房和窗口所属房。
+// from 由服务端按连接填入，同一窗口每个连接只占一份，重复响应不能挤掉其他人或重复计票。
+export function collectHistoryResponse(responses, frame, selfId) {
+  if (responses.length >= HISTORY_RESPONSES_MAX || !Array.isArray(frame.messages)) return
+  if (frame.from === selfId || responses.some(r => r.from === frame.from)) return
+  const messages = frame.messages.slice(-HISTORY_RES_MAX).filter(m =>
+    m && typeof m.id === 'string' && m.id.length > 0 &&
+    Number.isFinite(m.ts) && typeof m.text === 'string' &&
+    (m.roomId == null || m.roomId === frame.roomId) &&
+    (m.type == null || m.type === 'message') &&
+    (m.nick == null || typeof m.nick === 'string') &&
+    (m.badge == null || typeof m.badge === 'string')
+  )
+  if (messages.length) responses.push({ from: frame.from, messages })
+}
+
 // 内容比较字段：同 id 消息在这些字段上不一致即视为冲突（跨响应者篡改/伪造信号）
 function contentKey(m) {
   return JSON.stringify([m.id, m.ts, m.nick, m.badge, m.text])

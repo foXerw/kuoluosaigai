@@ -241,6 +241,20 @@ describe('createBotRunner', () => {
     expect(ctx.runner.getBuffer()).toEqual([])
   })
 
+  it('counts each peer once in a bot history window and ignores self replies', async () => {
+    const ctx = makeRunner()
+    const s = land(ctx, { online: 3 })
+    const solo = msgFrame({ id: 'solo', ts: 10 })
+    const shared = msgFrame({ id: 'shared', ts: 20 })
+    const reply = (from, messages) => s.emit({ type: 'history-res', roomId: 'roomA', from, messages })
+    reply(42, [solo])
+    reply(7, [solo, shared])
+    reply(7, [solo, shared])
+    reply(8, [shared])
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(ctx.runner.getBuffer().map(m => m.id)).toEqual(['shared'])
+  })
+
   it('history: joined online>1 → history-req；2000ms 窗口收集（错房帧拒收）→ mergeHistory 进 buffer 并 ≤200', async () => {
     const ctx = makeRunner()
     const s = land(ctx, { online: 3 })

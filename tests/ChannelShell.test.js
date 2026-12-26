@@ -18,6 +18,8 @@ describe('ChannelShell', () => {
     })
     expect(wrapper.text()).toContain('SETSUBUN-7741')
     expect(wrapper.text()).toContain('FREQ 7741')
+    expect(wrapper.text()).toContain('STANDBY')
+    expect(wrapper.text()).not.toMatch(/\d+ online/)
   })
 
   it('emits reshuffle on button click', async () => {

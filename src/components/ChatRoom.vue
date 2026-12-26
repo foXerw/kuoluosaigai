@@ -13,14 +13,14 @@
         @click="toggleRules"
       >[RULES ?]</button>
       <span class="chat__meta">{{ online }} online · {{ statusLabel }}</span>
-      <button class="chat__close" @click="$emit('close')">✕</button>
+      <button class="chat__close" aria-label="关闭聊天室" @click="$emit('close')">✕</button>
     </div>
 
     <div v-if="!url" class="chat__offline">频道离线 · channel offline</div>
 
     <template v-else>
-      <div ref="listEl" class="chat__msgs">
-        <div v-for="(m, i) in messages" :key="i" class="chat__row">
+      <div ref="listEl" v-memo="[messages]" class="chat__msgs" @scroll="onScroll">
+        <div v-for="m in messages" :key="rowKey(m)" class="chat__row">
           <span class="chat__time">{{ fmt(m.ts) }}</span>
           <template v-if="m.type === 'message'">
             <span v-if="m.badge" class="chat__badge">{{ m.badge }}</span>
@@ -30,11 +30,13 @@
           <span v-else class="chat__sys">{{ sysText(m) }}</span>
         </div>
       </div>
+      <button v-if="!atBottom" class="chat__latest" @click="scrollToBottom">↓ 回到最新</button>
       <p v-if="status !== 'open' && error" class="chat__err">连接失败（{{ error }}）—— 多半是代理/防火墙拦截了 WebSocket</p>
       <form class="chat__input" @submit.prevent="onSubmit">
         <span class="chat__prompt">&gt;</span>
         <input
           v-model="draft"
+          aria-label="聊天消息"
           class="chat__field"
           :disabled="status !== 'open'"
           :placeholder="status === 'open' ? '' : 'offline'"
@@ -55,6 +57,7 @@
       @join="join"
       @create="create"
       @remove="removeRoom"
+      @close="drawerOpen = false"
     />
     <RulesModal v-if="rulesOpen" @close="rulesOpen = false" />
   </div>
@@ -132,8 +135,7 @@ export default {
     function onSubmit() {
       const text = draft.value.trim()
       if (!text || chat.status.value !== 'open') return
-      chat.send(text)
-      draft.value = ''
+      if (chat.send(text)) draft.value = ''
     }
 
     // Esc 优先级（单一处理器，有序）：规则 → 抽屉 → 关闭聊天
@@ -160,7 +162,22 @@ export default {
       rulesOpen.value = !rulesOpen.value
     }
 
+    // 缓存和历史合并保留帧引用。系统行没有 id，同一毫秒还可能有多条；
+    // 给每个对象独立的键，窗口滚动时只移除淘汰行，不重写其余 DOM。
+    const keys = new WeakMap()
+    let sequence = 0
+    function rowKey(frame) {
+      if (!keys.has(frame)) keys.set(frame, ++sequence)
+      return keys.get(frame)
+    }
+
+    const atBottom = ref(true)
+    function onScroll() {
+      const el = listEl.value
+      if (el) atBottom.value = el.scrollHeight - el.clientHeight - el.scrollTop < 24
+    }
     function scrollToBottom() {
+      atBottom.value = true
       if (listEl.value) listEl.value.scrollTop = listEl.value.scrollHeight
     }
 
@@ -179,13 +196,10 @@ export default {
       const ch = roomId ? channelByRoomId(roomId) : null
       applyThemeColor(ch?.color, ch?.glow)
     })
-    watch(
-      () => chat.messages.value.length,
-      async () => {
-        await nextTick()
-        scrollToBottom()
-      }
-    )
+    // 消息达到上限后长度不再变化。只在原本贴底或切房时跟随，读旧消息时不抢滚动。
+    watch([chat.currentRoom, chat.messages], ([room], [previous]) => {
+      if (room !== previous || atBottom.value) scrollToBottom()
+    }, { flush: 'post' })
 
     return {
       status: chat.status,
@@ -200,6 +214,10 @@ export default {
       cache: chat.cache, // 集成测试校验用（removeRoom 后 cache.get 为空）；模板不消费
       draft,
       listEl,
+      atBottom,
+      onScroll,
+      scrollToBottom,
+      rowKey,
       drawerOpen,
       rulesOpen,
       roomLabel,
@@ -280,6 +298,16 @@ export default {
   font-size: 13px;
   line-height: 1.6;
 }
+.chat__latest {
+  align-self: center;
+  margin-bottom: 6px;
+  border: 1px solid currentColor;
+  color: var(--app-color);
+  padding: 4px 12px;
+  background: var(--app-bg);
+  cursor: pointer;
+  font-size: 12px;
+}
 .chat__row {
   margin-bottom: 4px;
   word-break: break-word;
@@ -323,6 +351,7 @@ export default {
 }
 .chat__field {
   flex: 1;
+  min-width: 0;
   background: #061006;
   border: 1px solid #1f2a1f;
   color: var(--app-color, #39ff14);
@@ -340,5 +369,16 @@ export default {
   font-size: 11px;
   color: #ff6b6b;
   opacity: 0.85;
+}
+@media (max-width: 540px) {
+  .chat__top { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
+  .chat__btn { margin: 0; }
+  .chat__chan { flex: 1; white-space: nowrap; }
+  .chat__meta { order: 1; width: 100%; margin: 0; font-size: 11px; }
+  .chat__field { font-size: 16px; }
+}
+@media (max-width: 370px) {
+  .chat__top { gap: 6px; padding-inline: 8px; letter-spacing: 0; }
+  .chat__btn { padding-inline: 4px; letter-spacing: 0; }
 }
 </style>

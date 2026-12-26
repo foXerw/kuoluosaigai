@@ -135,6 +135,63 @@ describe('ChatRoom', () => {
     expect(framesOf(MockSocket.instances[0])).toEqual([{ type: 'join', roomId: 'setsubun' }])
   })
 
+  it('keeps existing rows and follows new messages after the 500-message cap', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    s.emit({ type: 'joined', roomId: 'nebula', online: 1, selfId: 1 })
+    const list = w.get('.chat__msgs').element
+    Object.defineProperty(list, 'scrollHeight', { get: () => 10000 })
+    const append = i => s.emit({ type: 'message', roomId: 'nebula', id: 'm' + i, ts: i, text: 'line ' + i })
+    for (let i = 1; i <= 500; i++) append(i)
+    await w.vm.$nextTick()
+    const second = list.children[1]
+    list.scrollTop = 9995
+    append(501)
+    await w.vm.$nextTick()
+    expect(list.children).toHaveLength(500)
+    expect(list.firstElementChild === second).toBe(true)
+    expect(list.lastElementChild.textContent).toContain('line 501')
+    expect(list.scrollTop).toBe(10000)
+  })
+
+  it('keeps the reading position until jump to latest or a room change', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    const list = w.get('.chat__msgs')
+    Object.defineProperties(list.element, {
+      scrollHeight: { value: 1000 },
+      clientHeight: { value: 200 },
+    })
+    s.emit({ type: 'joined', roomId: 'nebula', online: 1, selfId: 1 })
+    s.emit({ type: 'join', roomId: 'nebula', ts: 1, nick: 'ANON-A' })
+    await w.vm.$nextTick()
+    list.element.scrollTop = 75
+    await list.trigger('scroll')
+    s.emit({ type: 'join', roomId: 'nebula', ts: 1, nick: 'ANON-B' })
+    await w.vm.$nextTick()
+    expect(list.element.scrollTop).toBe(75)
+    await w.get('.chat__latest').trigger('click')
+    expect(list.element.scrollTop).toBe(1000)
+    expect(w.find('.chat__latest').exists()).toBe(false)
+    list.element.scrollTop = 50
+    await list.trigger('scroll')
+    s.emit({ type: 'joined', roomId: 'amber', online: 1, selfId: 1 })
+    await w.vm.$nextTick()
+    expect(list.element.scrollTop).toBe(1000)
+    expect(w.find('.chat__latest').exists()).toBe(false)
+  })
+
+  it('retains a draft if the transport closes just before submit', async () => {
+    const w = mountRoom()
+    await flush()
+    await w.get('input').setValue('keep me')
+    MockSocket.instances[0].readyState = 2
+    await w.get('form').trigger('submit')
+    expect(w.get('input').element.value).toBe('keep me')
+  })
+
   it('emits close on close button and on Escape', async () => {
     const w = mountRoom()
     await flush()
@@ -195,6 +252,9 @@ describe('ChatRoom', () => {
       expect(w.text()).toContain('RULES')
       await w.find('.rules__close').trigger('click')
       expect(w.findComponent(RulesModal).exists()).toBe(false)
+      await w.get('.drawer__close').trigger('click')
+      expect(w.findComponent(RoomDrawer).exists()).toBe(false)
+      expect(w.emitted('close')).toBeFalsy()
     })
 
     it('Esc priority: rules first, then drawer, then close', async () => {
