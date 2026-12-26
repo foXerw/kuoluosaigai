@@ -1,36 +1,33 @@
 <template>
-  <a-config-provider :theme="themeConfig">
-    <div class="app" :class="phaseClass">
-      <BootSequence
-        v-if="phase === 'boot' || phase === 'wiping'"
-        class="app__boot"
-        :reduced-motion="reducedMotion"
-        @ready="onReady"
-      />
-      <ChannelShell
-        v-if="phase === 'wiping' || phase === 'shell'"
-        class="app__shell"
-        :channel="channel"
-        @enter="openChat"
-        @reshuffle="reshuffle"
-        @botdeck="openBotDeck"
-      />
-      <ScanlineWipe v-if="phase === 'wiping'" @done="onWipeDone" />
-      <ChatRoom v-if="chatOpen" :url="wsUrl" :channel="channel" @close="closeChat" />
-      <!-- 与 ChatRoom 并列不嵌套：关聊天室不影响 botStore（放飞模式根基） -->
-      <BotDeck
-        v-if="botDeckOpen"
-        :store="botStore"
-        :remote="remoteStore"
-        :initial-room-id="channel.roomId"
-        @close="botDeckOpen = false"
-      />
-    </div>
-  </a-config-provider>
+  <div class="app" :class="phaseClass">
+    <BootSequence
+      v-if="phase === 'boot' || phase === 'wiping'"
+      class="app__boot"
+      :reduced-motion="reducedMotion"
+      @ready="onReady"
+    />
+    <ChannelShell
+      v-if="phase === 'wiping' || phase === 'shell'"
+      class="app__shell"
+      :channel="channel"
+      @enter="openChat"
+      @reshuffle="reshuffle"
+      @botdeck="openBotDeck"
+    />
+    <ScanlineWipe v-if="phase === 'wiping'" @done="onWipeDone" />
+    <ChatRoom v-if="chatOpen" :url="wsUrl" :channel="channel" @close="closeChat" />
+    <!-- 与 ChatRoom 并列不嵌套：关聊天室不影响 botStore（放飞模式根基） -->
+    <BotDeck
+      v-if="botDeckOpen"
+      :store="botStore"
+      :remote="remoteStore"
+      :initial-room-id="channel.roomId"
+      @close="botDeckOpen = false"
+    />
+  </div>
 </template>
 
 <script>
-import { ConfigProvider } from 'ant-design-vue'
 import BootSequence from './components/BootSequence.vue'
 import ChannelShell from './components/ChannelShell.vue'
 import ChatRoom from './components/ChatRoom.vue'
@@ -59,7 +56,6 @@ function resolveWsUrl() {
 export default {
   name: 'App',
   components: {
-    'a-config-provider': ConfigProvider,
     BootSequence,
     ChannelShell,
     ChatRoom,
@@ -86,9 +82,6 @@ export default {
     },
     currentGlow() {
       return this.channel?.glow || '#39ff14'
-    },
-    themeConfig() {
-      return { token: { colorPrimary: this.currentColor } }
     },
   },
   watch: {

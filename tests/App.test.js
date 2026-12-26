@@ -8,7 +8,6 @@ describe('App', () => {
   beforeEach(() => sessionStorage.clear())
 
   const stubs = {
-    'a-config-provider': { template: '<div><slot /></div>' },
     BootSequence: { template: '<div class="boot-stub" @click="$emit(\'ready\')" />', emits: ['ready'] },
     ScanlineWipe: { template: '<div class="wipe-stub" @click="$emit(\'done\')" />', emits: ['done'] },
     ChannelShell: true,
@@ -18,7 +17,6 @@ describe('App', () => {
 
   // enter/close 交互桩：shell 点击 → enter；chat 点击 → close
   const enterStubs = {
-    'a-config-provider': { template: '<div><slot /></div>' },
     BootSequence: true,
     ScanlineWipe: true,
     ChannelShell: { name: 'ChannelShell', template: '<div class="shell-stub" @click="$emit(\'enter\')" />', emits: ['enter', 'reshuffle', 'botdeck'] },
@@ -27,7 +25,6 @@ describe('App', () => {
 
   // botdeck 交互桩：shell 点击 → botdeck；deck 点击 → close
   const deckStubs = {
-    'a-config-provider': { template: '<div><slot /></div>' },
     BootSequence: true,
     ScanlineWipe: true,
     ChannelShell: { name: 'ChannelShell', template: '<div class="shell-stub" @click="$emit(\'botdeck\')" />', emits: ['enter', 'reshuffle', 'botdeck'] },
@@ -223,7 +220,6 @@ describe('App channel theming', () => {
     mount(App, {
       global: {
         stubs: {
-          'a-config-provider': { template: '<div><slot /></div>' },
           BootSequence: true,
           ChannelShell: true,
           ChatRoom: true,

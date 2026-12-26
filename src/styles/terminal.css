@@ -6,7 +6,21 @@
   --wipe-ms: 600ms;
 }
 
-* { box-sizing: border-box; }
+/* 终端页和控制台都用原生控件，沿用相同的排版基线。 */
+*, *::before, *::after { box-sizing: border-box; }
+html { line-height: 1.15; -webkit-text-size-adjust: 100%; }
+h3 { margin: 0 0 0.5em; font-weight: 500; }
+p, ul { margin: 0 0 1em; }
+button, input, select, textarea {
+  margin: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  touch-action: manipulation;
+}
+textarea { resize: vertical; }
+code { font-size: 1em; font-family: var(--app-mono); }
 
 html, body, #app {
   margin: 0;

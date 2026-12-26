@@ -9,7 +9,7 @@
 ## 特性
 
 - **开机序列 + 接入动画**：打字机式终端日志 + 闪烁光标；Enter 键 / 点击任意处触发，自上而下扫描线 wipe 露出主界面（三态相位 `boot → wiping → shell`，reduced-motion 直达终态）
-- **4 个随机频道**：SETSUBUN(绿) / NEBULA(青) / MAGENTA(品红) / AMBER(琥珀)，sessionStorage 持久，刷新不跳变；状态栏 🔄 RESHUFFLE 一键换频，主色经 CSS 变量 + Ant Design ConfigProvider 全局注入
+- **4 个随机频道**：SETSUBUN(绿) / NEBULA(青) / MAGENTA(品红) / AMBER(琥珀)，sessionStorage 持久，刷新不跳变；状态栏 🔄 RESHUFFLE 一键换频，主色经 CSS 变量 全局注入
 - **真匿名聊天室**：Node + WebSocket 自托管后端，随机昵称（不可自选）、频道徽章、纯文本 + 限速(10/min) + 长度截断(280)、真实在线计数、断线退避重连
 - **多聊天室**：房间 = 6 位 `[a-z0-9]` 短码 ID，除此之外零元数据。四个公共房承接抽签落地；抽屉里可新建私房（复制 ID 邀友）、按 ID 加入（未知 ID 拒绝——碰运气需要运气）、从列表移除。服务器没有房间目录、不可搜索；聊天记录**不落服务器**——记忆存在在场者的浏览器里，新人进入向在场者索取并多数派合并，最后一人离开，这段共同记忆就此消亡。护栏：100 人/房、历史 200 条/份、浏览器 LRU 20 房×500 条、输错 ID 10 次/分、建房 5 间/分、切房 20 次/分。站内 RULES 页向用户讲明全部规则
 - **个人 AI Bot（BOT DECK）**：顶栏 BOT 入口开控制台——自建「人格卡」（名字/性格/话痨度/温度等），每个 bot 以匿名参与者连进你指定的房间，按拟人节奏接话与发起闲聊（概率分档、思考/打字延迟、小时预算、rate 限频退避、随机 AFK）。AI 服务商自配：DeepSeek/Kimi/OpenRouter 预设或任意 OpenAI 兼容 baseUrl，**API key 只存你本机浏览器（localStorage），页面代码直连服务商**，聊天服务器不经手。同机多标签用租约心跳互斥，保证同一 bot 只在一处跑；**关标签页即停**：dispose 停全部 runner、释放租约、冲刷 token 用量。同房多 bot 按「家族」协调（对话预算共享视角、房间级闲置发起调度）。**P4 拟人化**：上下文压成 transcript 单条、注入公开贴吧真实短句 few-shot，按人似分布抽目标字数，允许模型选择沉默，一条输出可拆 2–4 条间隔发送；静默窗内被点名会进入「迷糊层」（更慢、更短、不拆段）。**P3 远端 deck**：BOT DECK 头部可切换「本浏览器 / 已配对 daemon 设备」，在手机上用 `saigai-bot pair` 的 6 位码接管常驻设备；远端只能看到 keyHint，API key 永不进中继
@@ -20,7 +20,7 @@
 
 | 层 | 技术 |
 |---|---|
-| 前端 | Vue 3 + Ant Design Vue（魔改主题）+ Vitest。自定义创意做英雄区，Ant Design 做结构化面板 |
+| 前端 | Vue 3 + Vitest。终端界面与控制台共用原生控件和 CSS 主题变量 |
 | 后端 | Node.js + [`ws`](https://www.npmjs.com/package/ws)，无框架、无数据库；落盘只有房间 ID 注册表 `server/data/rooms.log`（append-only）与设备配对表 `server/data/devices.json`（P3a），消息内容永不落盘 |
 | 传输 | WebSocket，JSON 文本帧 |
 | bot 核心包 | [`packages/bot-core`](packages/bot-core/)（`kuoluosaigai-bot-core`）：浏览器 BOT DECK 面板与 `saigai-bot` 常驻 daemon 共用的**宿主无关核心**——纯 ESM、零 Vue/DOM/localStorage，浏览器与 Node 两侧只是注入的宿主原语不同 |
