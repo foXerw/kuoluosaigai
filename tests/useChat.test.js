@@ -421,6 +421,23 @@ describe('useChat', () => {
       expect(c.messages.value.map((m) => m.text)).toEqual(['old1', 'old2', 'live-now']) // ts 升序
     })
 
+    it('keeps the original response window on selecting or acknowledging the same room twice', async () => {
+      vi.useFakeTimers()
+      const c = mountChat().vm.c
+      c.connect('nebula')
+      await vi.advanceTimersByTimeAsync(0)
+      const s = lastSocket()
+      const joined = { type: 'joined', roomId: 'nebula', online: 2, selfId: 1 }
+      s.emit(joined)
+      s.emit({ type: 'history-res', roomId: 'nebula', from: 2, messages: [msg('old', 2, 'nebula', 'old')] })
+      await vi.advanceTimersByTimeAsync(500)
+      expect(c.join('nebula')).toBe(true)
+      s.emit({ ...joined, online: 3 })
+      expect(framesOf(s).map(f => f.type)).toEqual(['join', 'history-req'])
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(c.messages.value.map(m => m.text)).toEqual(['old'])
+    })
+
     it('does not let one peer fill the response window or cast extra votes', async () => {
       vi.useFakeTimers()
       const c = mountChat().vm.c

@@ -28,7 +28,7 @@
 // 转义策略（单一且钉死）：所有字符串值走 JSON.stringify——JSON 双引号串是合法 JS 字面量，
 // 反引号与 ${...} 在双引号内无插值语义，换行/引号/反斜杠转义为 \n \" \\，产物恒可解析。
 // core 权威缺省（R41 对照值）——与 BotDeck.vue R18(2) 同一来源，本文件不得抄字面量。
-import { DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE, RHYTHM_DEFAULTS } from 'kuoluosaigai-bot-core'
+import { DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE, RHYTHM_DEFAULTS, validBudget } from 'kuoluosaigai-bot-core'
 //
 // 已知取舍（daemon Cfg 只有一数 provider）：多个 provider 被不同 bot 引用时，取**首个被
 // 引用者**（providers 数组序），provider.model 取首个引用它的 bot 的 model；未被引用的
@@ -86,7 +86,11 @@ function deriveBotId(bot, index, taken) {
   let slug = BOT_ID_RE.test(rawId) ? rawId : (cleanSlug(rawId) || cleanSlug(typeof bot.name === 'string' ? bot.name : ''))
   if (!slug) slug = 'bot-' + fnv1a(rawId + '\u0001' + String(bot.name ?? '') + '\u0001' + String(bot.persona ?? ''))
   slug = slug.slice(0, 32)
-  if (taken.has(slug)) slug = (slug + '-' + (index + 1)).slice(0, 32) // 兜底去重；-N 仍合字符集
+  const stem = slug
+  while (taken.has(slug)) {
+    const suffix = '-' + (++index)
+    slug = stem.slice(0, 32 - suffix.length) + suffix
+  }
   taken.add(slug)
   return slug
 }
@@ -107,6 +111,11 @@ function botLine(bot, index, taken) {
   if (temperature !== null) parts.push(temperature)
   const hourlyBudget = knob('hourlyBudget', bot.hourlyBudget, RHYTHM_DEFAULTS.hourlyCap) // R24「配了才存在」+ 30=缺省同值省略
   if (hourlyBudget !== null) parts.push(hourlyBudget)
+  if (bot.budget != null) {
+    if (!validBudget(bot.budget)) throw new TypeError('预算无效，请先检查费用上限、单价和请求次数。')
+    const { limit, input, output, requests } = bot.budget
+    parts.push('budget: ' + JSON.stringify({ limit, input, output, requests }))
+  }
   const rawPrompt = typeof bot.rawPrompt === 'string' && bot.rawPrompt !== '' ? bot.rawPrompt : null
   if (rawPrompt !== null) parts.push('rawPrompt: ' + q(rawPrompt))
   return '    { ' + parts.join(', ') + ' },'
@@ -134,7 +143,7 @@ function pickProvider(providers, bots) {
  *   providers?: Array<{ id: string, baseUrl?: string, apiKey?: string }>,
  *   bots?: Array<{ id?: string, name: string, persona: string, roomId?: string, providerId?: string,
  *                   model?: string, chattiness?: number, temperature?: number,
- *                   hourlyBudget?: number, rawPrompt?: string }>,
+ *                   hourlyBudget?: number, budget?: object, rawPrompt?: string }>,
  *   deviceName?: string,
  *   serverUrl?: string,
  * }} input bots/providers 传 store 的响应式数组或裸对象皆可；缺省字段按「未设」处理（R18(1)）。

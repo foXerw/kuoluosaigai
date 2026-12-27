@@ -207,3 +207,24 @@ describe('R18(1)+R41：真形状驱动——同 core 缺省值不出行，异值
     expect(text).not.toMatch(/rawPrompt/)
   })
 })
+
+it('exports complete per-run budgets with an environment key and refuses malformed limits', () => {
+  const budget = { requests: 1, input: 2, output: 8, limit: 0.01 }
+  const config = {
+    providers: [{ id: 'p', baseUrl: 'https://example.invalid/v1', apiKey: 'private-value' }],
+    bots: [{ id: 'nova', name: 'Nova', persona: 'helper', providerId: 'p', model: 'm', roomId: 'nebula', budget }],
+  }
+  const text = buildConfigFile(config)
+  expect(text).not.toContain('private-value')
+  expect(evalConfigText(text).bots[0].budget).toEqual(budget)
+  budget.requests = 0
+  expect(() => buildConfigFile(config)).toThrow(/预算/)
+})
+
+it('keeps distinct 32-character ids when normalized slugs collide', () => {
+  const id = 'a'.repeat(32)
+  const bots = [id, id + 'x', id + 'y'].map(id => ({ id, name: 'Test', roomId: 'nebula' }))
+  const ids = evalConfigText(buildConfigFile({ bots })).bots.map(b => b.id)
+  expect(new Set(ids).size).toBe(3)
+  expect(ids.every(id => BOT_ID_RE.test(id))).toBe(true)
+})

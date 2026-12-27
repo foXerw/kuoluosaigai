@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
 import {
@@ -79,9 +80,45 @@ describe('createDeviceStore', () => {
     expect(a.list().map(d => d.deviceId)).toEqual(['third', 'new'])
   })
 
+  it.skipIf(process.platform !== 'linux')('recovers a dead writer, preserving the last committed file', () => {
+    const a = createDeviceStore({ file })
+    a.upsert('a', device())
+    const before = fs.readFileSync(file, 'utf8')
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { createDeviceStore } from './devices.js'
+      import fs from 'node:fs'
+      const store = createDeviceStore({ file: process.argv[1], writeFileImpl(tmp, data) {
+        fs.writeFileSync(tmp, data)
+        process.exit(85)
+      } })
+      store.upsert('b', { name: 'b', createdAt: 10, tokenHash: 'b'.repeat(64), sessions: {} })
+    `, file], { cwd: import.meta.dirname })
+    expect(child.status, String(child.stderr)).toBe(85)
+    expect(fs.readFileSync(file, 'utf8')).toBe(before)
+    a.upsert('c', device({ tokenHash: 'c'.repeat(64) }))
+    expect(a.list().map(d => d.deviceId)).toEqual(['a', 'c'])
+    expect(fs.readdirSync(tmpDir)).toEqual(['devices.json'])
+  })
+
+  it('warns once on persistent unknown locks and never steals them based on age', () => {
+    let warnings = 0
+    const a = createDeviceStore({ file, onBlocked: () => warnings++ })
+    fs.mkdirSync(file + '.lock')
+    expect(a.ready()).toBe(true)
+    fs.utimesSync(file + '.lock', 1, 1)
+    expect(a.ready()).toBe(false)
+    expect(a.ready()).toBe(false)
+    expect(warnings).toBe(1)
+    expect(() => a.upsert('a', device())).toThrow(/EEXIST/)
+    fs.rmdirSync(file + '.lock')
+    expect(a.ready()).toBe(true)
+  })
+
   it('excludes an overlapping writer and releases its lock on success', () => {
     const other = createDeviceStore({ file })
     const a = createDeviceStore({ file, writeFileImpl(tmp, text) {
+      fs.utimesSync(file + '.lock', 1, 1)
+      expect(other.ready()).toBe(false)
       expect(() => other.upsert('b', device())).toThrow(/EEXIST/)
       fs.writeFileSync(tmp, text)
     } })

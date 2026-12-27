@@ -38,7 +38,7 @@
           @click="join(id)"
         >
           <span class="drawer__dot">●</span>
-          <button type="button" class="drawer__name" :disabled="busy" @click.stop="join(id)" :aria-label="'加入房间 ' + id">{{ id }}<small v-if="draftRooms.includes(id)"> · 草稿</small></button>
+          <button type="button" class="drawer__name" :disabled="busy" @click.stop="join(id)" :aria-label="'加入房间 ' + id">{{ id }}<small v-if="draftRooms.includes(id)"> · {{ rooms.includes(id) ? '草稿' : '临时草稿' }}</small></button>
           <span class="drawer__count">{{ countOf(id) }}<span v-if="botCounts[id]"> · {{ botCounts[id] }} BOT</span></span>
           <div class="drawer__actions">
             <button type="button" class="drawer__copy" :disabled="copyingId === id" :aria-label="'复制房间码 ' + id" :title="id" @click.stop="copyId(id)">
@@ -116,7 +116,9 @@ export default {
 
     // 公共区按 PUBLIC_ROOM_IDS 固定顺序；MY ROOMS 收纳其余 id（保持存储序）
     const publicRooms = computed(() => PUBLIC_ROOM_IDS.filter((id) => props.rooms.includes(id)))
-    const privateRooms = computed(() => props.rooms.filter((id) => !PUBLIC_ROOM_IDS.includes(id)))
+    // 移除当前私房后仍可输入。仅在有待处理内容时提供临时入口，不重新收藏。
+    const privateRooms = computed(() => [...new Set([...props.rooms, ...props.draftRooms])]
+      .filter((id) => !PUBLIC_ROOM_IDS.includes(id)))
 
     function displayName(id) {
       return channelByRoomId(id)?.prefix || id

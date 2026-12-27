@@ -6,6 +6,8 @@
 // 3) 再导出 core 常量，App/BotDeck/BotCard 的 import 路径零变化。
 // createBotStore 签名冻结——tests/botStore.test.js 是指纹级回归证据（R1：断言与用例零改动）。
 import { reactive } from 'vue'
+import { safeStorage } from './storage'
+import { createDeckStorage } from './deckStorage'
 import { createDeck } from 'kuoluosaigai-bot-core'
 import { createTabLease } from './lease'
 
@@ -30,8 +32,8 @@ const OWN_NICK_KEY = 'kuoluosaigai:nick' // 人类主人昵称（sessionStorage�
  */
 export function createBotStore({
   wsUrl = '',
-  storage = globalThis.localStorage,
-  sessionStorage: ss = globalThis.sessionStorage,
+  storage = safeStorage(),
+  sessionStorage: ss = safeStorage('sessionStorage'),
   rng = Math.random,
   now = Date.now,
   deps = {},
@@ -45,9 +47,13 @@ export function createBotStore({
     }
   }
 
-  return createDeck({
+  let locks
+  try {
+    if (storage === globalThis.localStorage) locks = globalThis.navigator?.locks
+  } catch { /* 隐私模式可能连 getter 都不可用 */ }
+  const deck = createDeck({
     wsUrl,
-    storage,
+    storage: createDeckStorage(storage, (flag, value) => { deck[flag] = value }, locks),
     rng,
     now,
     deps, // 原样透传（含 createRunner/createScheduler/sleep/WebSocketImpl；createLease 仅供下方 lease 组装）
@@ -55,4 +61,5 @@ export function createBotStore({
     lease: (deps.createLease || createTabLease)({ storage, tabId: deps.tabId, now, sleep: deps.sleep }),
     getOwnerNick,
   })
+  return deck
 }

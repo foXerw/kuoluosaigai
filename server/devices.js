@@ -10,6 +10,7 @@
 // - 未知 token / 未知 session 一律由上层回同一错误——本模块只做形状校验。
 
 import fs from 'node:fs'
+import { createDeviceLock } from './device-lock.js'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -141,12 +142,13 @@ function cloneDevice(d) {
 export function createDeviceStore({
   file,
   onUnavailable,
+  onBlocked,
   writeFileImpl = (tmp, text) => fs.writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' }), // 测试注入：模拟写失败
 }) {
   let seenFile = false
   let doc
   let signature = null
-  const lock = file + '.lock'
+  const lock = createDeviceLock(file, onBlocked)
 
   // State updates from a daemon are frequent. A stat is enough for unchanged
   // snapshots. Every mutation still reads and validates the file under lock.
@@ -184,7 +186,7 @@ export function createDeviceStore({
   // while preserving unrelated changes, including revocations in the other slot.
   function mutate(id, expected, edit) {
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.mkdirSync(lock, { mode: 0o700 })
+    const writer = lock.acquire()
     try {
       const current = refresh(true)
       if (!current) throw new Error('devices: unreadable file, restore before writing')
@@ -193,9 +195,9 @@ export function createDeviceStore({
       }
       const next = { ...current, devices: { ...current.devices } }
       edit(next)
-      persist(next)
+      persist(next, writer.tmp)
     } finally {
-      fs.rmdirSync(lock)
+      writer.release()
     }
   }
 
@@ -206,8 +208,7 @@ export function createDeviceStore({
 
   // Publish a new snapshot before exposing it to live sessions. Every
   // mutation, including pairing and removing a session, follows this rule.
-  function persist(next) {
-    const tmp = file + '.' + crypto.randomUUID() + '.tmp'
+  function persist(next, tmp) {
     let moved = false
     try {
       writeFileImpl(tmp, JSON.stringify(next, null, 2) + '\n')
@@ -229,6 +230,9 @@ export function createDeviceStore({
 
   return {
     path: file,
+    ready() {
+      return !!refresh() && lock.ready()
+    },
     readable() {
       return !!refresh()
     },

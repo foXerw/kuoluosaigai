@@ -2,7 +2,7 @@
 // WebSockets. Keep the whole exercise on loopback with temporary registries.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
@@ -22,6 +22,12 @@ async function enterRoom(browser, errors, port, width, room = 'nebula') {
 
 test('production chat handles delivery, full rooms and private drafts across a switch', { timeout: 60000 }, async t => {
   const { errors, enter, origin, devicesFile } = await isolatedChat(t, 2)
+  const lock = devicesFile + '.lock'
+  await mkdir(lock)
+  assert.equal((await fetch(origin + '/readyz')).status, 204)
+  await utimes(lock, 1, 1)
+  assert.equal((await fetch(origin + '/readyz')).status, 503)
+  await rm(lock, { recursive: true })
   assert.equal((await fetch(origin + '/readyz')).status, 204)
   await writeFile(devicesFile, '{')
   assert.equal((await fetch(origin + '/readyz')).status, 503)
@@ -123,6 +129,7 @@ async function isolatedChat(t, roomCap) {
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined })
   const errors = []
   return {
+    browser,
     errors,
     devicesFile: join(root, 'devices.json'),
     origin: 'http://127.0.0.1:' + port,
@@ -209,5 +216,63 @@ test('a full private room still allows explicit draft recovery and discard at 32
   assert.equal(await row.locator('textarea').count(), 0)
   assert.equal(await page.locator('.chat__body').count(), 0)
   assert.equal(await other.locator('.chat__body').count(), 0)
+  assert.deepEqual(errors, [])
+})
+
+test('an idle tab preserves the deck and a lease transfer stops the old background bot', { timeout: 45000 }, async t => {
+  const { browser, errors, origin } = await isolatedChat(t, 4)
+  const context = await browser.newContext({ reducedMotion: 'reduce' })
+  context.setDefaultTimeout(8000)
+  const config = 'kuoluosaigai:bots:v1'
+  const lease = 'kuoluosaigai:bots:lease'
+  async function tab() {
+    const page = await context.newPage()
+    page.on('pageerror', e => errors.push(e.message))
+    await page.goto(origin)
+    await page.locator('.boot__hint').click()
+    return page
+  }
+  const a = await tab()
+  const b = await tab()
+  await a.locator('.shell__botdeck').click()
+  await a.locator('.deck__name-input').fill('local test')
+  await a.locator('.deck__baseurl-input').fill(origin + '/v1')
+  await a.locator('.deck__key-input').fill('test-only')
+  await a.locator('.deck__prov-add').click()
+  await a.locator('.deck__bot-name-input').fill('Nova')
+  await a.locator('.deck__provider-select').selectOption({ index: 1 })
+  await a.locator('.deck__model-input').fill('mock')
+  await a.locator('.deck__room-input').fill('nebula')
+  await a.locator('.deck__create').click()
+  await a.waitForFunction(key => JSON.parse(localStorage.getItem(key))?.bots.length === 1, config)
+  await b.reload()
+  await b.locator('.boot__hint').click()
+  await b.locator('.shell__botdeck').click()
+  await b.locator('.bot-card').waitFor()
+  const c = await tab()
+  await c.locator('.shell__botdeck').click()
+  assert.equal(await c.locator('.deck__prov').count(), 1)
+  assert.equal(await c.locator('.bot-card').count(), 1)
+  await a.locator('.bot-card__start').click()
+  await a.getByText('RUNNING', { exact: true }).waitFor()
+  await a.locator('.deck__close').click()
+  await a.waitForFunction(key => !!JSON.parse(localStorage.getItem(key)).bots[0].nick, config)
+  await b.reload()
+  await b.locator('.boot__hint').click()
+  await b.locator('.shell__botdeck').click()
+  assert.equal(await b.locator('.bot-card__start').isDisabled(), true)
+  // Age just the heartbeat to exercise takeover without a minute-long sleep.
+  await b.locator('.deck__close').click()
+  await b.evaluate(key => {
+    const table = JSON.parse(localStorage.getItem(key))
+    Object.values(table)[0].ts -= 61000
+    localStorage.setItem(key, JSON.stringify(table))
+  }, lease)
+  await b.locator('.shell__botdeck').click()
+  await b.locator('.bot-card__start').click()
+  await b.getByText('RUNNING', { exact: true }).waitFor()
+  await a.locator('.shell__botdeck').click()
+  await a.getByText('STOPPED', { exact: true }).waitFor()
+  assert.equal(await a.locator('.bot-card__start').isDisabled(), true)
   assert.deepEqual(errors, [])
 })

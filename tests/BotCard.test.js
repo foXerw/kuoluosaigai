@@ -83,6 +83,27 @@ function mountCard(store, bot) {
 }
 
 describe('BotCard', () => {
+  it('shows the effective budget and request diagnostics until the next start', async () => {
+    const { store } = setup()
+    const budget = { input: 2, output: 8, requests: 10, limit: 0.5 }
+    const bot = seed(store, { budget })
+    await store.startBot(bot.id)
+    store.updateBot(bot.id, { budget: { ...budget, requests: 1, limit: 0.01 } })
+    bot.rt.attempts = 2
+    bot.rt.lastLatencyMs = 123
+    const w = mountCard(store, bot)
+    expect(w.text()).toContain('最多 10 次请求')
+    expect(w.text()).toContain('重新启动后生效')
+    expect(w.text()).toContain('请求 2 次')
+    expect(w.text()).toContain('123 ms')
+    store.stopBot(bot.id)
+    await store.startBot(bot.id)
+    await w.vm.$nextTick()
+    expect(w.text()).toContain('最多 1 次请求')
+    expect(w.text()).not.toContain('重新启动后生效')
+    expect(w.text()).not.toContain('123 ms')
+  })
+
   it('渲染：name/badge 预览(BOT·name)/状态灯 class/roomId/会话 tokens(prompt+completion)/小时余量(30 - hourCount)', async () => {
     const { store } = setup()
     const bot = seed(store)

@@ -206,7 +206,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
       const known = new Set(existing.map(row => row.id))
       const merged = mergeHistory(existing, responses)
       const added = merged.filter(row => !known.has(row.id)).length
-      historyNotice.value = added ? '已补充 ' + added + ' 条历史消息' : '未发现可补充的历史消息'
+      historyNotice.value = added ? '已补充 ' + added + ' 条历史消息，仅来自在场设备，可能不完整' : '未发现可补充的历史消息'
       cache.replace(roomId, merged)
       cacheRev.value += 1
     }, HISTORY_WINDOW_MS)
@@ -214,6 +214,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
   }
 
   function handleJoined(frame) {
+    const duplicate = joined.value && currentRoom.value === frame.roomId && selfId.value === frame.selfId
     joined.value = true
     finishRoomAction()
     roomError.value = ''
@@ -229,6 +230,8 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
     selfId.value = frame.selfId
     online.value = frame.online
     botsHere.value = frame.bots || 0
+    // 同一连接的重复确认只更新人数，保留正在收集的历史响应。
+    if (duplicate) return
     cache.touch(frame.roomId)
     sysByRoom.touch(frame.roomId)
     rooms.value = addRoom(frame.roomId) // 持久化尽力而为：以返回列表为准（配额失败也不丢会话内列表）
@@ -421,6 +424,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
 
   function join(roomId) {
     if (typeof roomId !== 'string' || roomId === '') return
+    if (canSend.value && currentRoom.value === roomId) return true
     return requestRoom({ type: 'join', roomId })
   }
 

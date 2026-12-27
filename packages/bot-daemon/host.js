@@ -471,6 +471,14 @@ export function createDaemonHost({
       }
       // model 不在这里补——上面已对全部存活 bot 扇出（R27②），changed 桶同样是幸存者
       if (Object.keys(patch).length > 0) deck.updateBot(id, patch)
+      if ('budget' in patch) {
+        const rt = deck.bots.find(b => b.id === id)?.rt
+        if (rt && !['stopped', 'error'].includes(rt.status)) {
+          const active = rt.activeBudget
+          const currentLimit = active ? active.limit + ' / ' + active.requests + ' 次请求' : '未设置'
+          safeLog('warn', '预算已保存，重启该机器人后生效。当前费用上限 / 请求上限为 ' + currentLimit, { botId: id })
+        }
+      }
     }
 
     // R20：新加入/改房后的 bot 应用仍然有效的覆盖（改房的已在上面清掉）。

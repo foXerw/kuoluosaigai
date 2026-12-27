@@ -885,3 +885,121 @@ describe('refreshLeases', () => {
     store.dispose()
   })
 })
+
+describe('shared browser storage', () => {
+  function open(storage, tabId) {
+    const runs = []
+    const deck = createBotStore({
+      storage,
+      deps: {
+        tabId,
+        sleep: async () => {},
+        createRunner(options) {
+          const run = { ...options, start: vi.fn(), stop: vi.fn() }
+          runs.push(run)
+          return run
+        },
+      },
+    })
+    return { deck, runs }
+  }
+
+  it('leaves a newer configuration untouched on idle pagehide and merges independent edits', () => {
+    const storage = makeMemStorage()
+    const a = open(storage, 'A').deck
+    const idle = open(storage, 'idle').deck
+    a.addProvider({ id: 'p1', name: 'provider' })
+    a.addBot({ ...CFG, id: 'one' })
+    a.addBot({ ...CFG, id: 'two' })
+    const count = storage.setItem.mock.calls.length
+    idle.dispose()
+    expect(storage.setItem).toHaveBeenCalledTimes(count)
+    const b = open(storage, 'B').deck
+    expect(b.providers).toHaveLength(1)
+    a.updateBot('one', { name: 'A' })
+    b.updateBot('two', { name: 'B' })
+    a.updateProvider('p1', { name: 'new provider' })
+    b.updateBot('two', { name: 'B2' })
+    const c = open(storage, 'C').deck
+    expect(c.bots.map(bot => bot.name)).toEqual(['A', 'B2'])
+    expect(c.providers[0].name).toBe('new provider')
+    expect([a, b, c].some(s => s.storageConflict)).toBe(false)
+    for (const s of [a, b, c]) s.dispose()
+  })
+
+  it('does not overwrite concurrent edits, resurrect a removed bot or attach stale credentials', () => {
+    const storage = makeMemStorage()
+    const a = open(storage, 'A').deck
+    a.addProvider({ id: 'p1', baseUrl: 'https://a.invalid', apiKey: 'old' })
+    a.addBot({ ...CFG, id: 'one' })
+    a.addBot({ ...CFG, id: 'two' })
+    const b = open(storage, 'B').deck
+    a.updateBot('one', { name: 'saved' })
+    a.removeBot('two')
+    a.updateProvider('p1', { baseUrl: 'https://b.invalid' })
+    b.updateBot('one', { name: 'stale' })
+    b.updateBot('two', { name: 'deleted' })
+    b.updateProvider('p1', { apiKey: 'new' })
+    expect(b.storageConflict).toBe(true)
+    b.persist()
+    b.dispose()
+    const doc = JSON.parse(storage.getItem(CONFIG_KEY))
+    expect(doc.bots.map(bot => bot.name)).toEqual(['saved'])
+    expect(doc.providers[0]).toMatchObject({ baseUrl: 'https://b.invalid', apiKey: 'old' })
+    a.dispose()
+  })
+
+  it('refuses to launch a stale tab with a superseded budget', async () => {
+    const storage = makeMemStorage()
+    const a = open(storage, 'A')
+    a.deck.addBot({ ...CFG, id: 'one' })
+    const b = open(storage, 'B')
+    a.deck.updateBot('one', { budget: { input: 2, output: 8, requests: 1, limit: 0.01 } })
+    expect(await b.deck.startBot('one')).toBe(false)
+    expect(b.runs).toHaveLength(0)
+    expect(b.deck.storageConflict).toBe(true)
+    expect(await a.deck.startBot('one')).toBe(true)
+    b.deck.dispose()
+    a.deck.dispose()
+  })
+
+  it('stops a former holder after takeover, sums late usage once and resets session counters', async () => {
+    const storage = makeMemStorage()
+    const a = open(storage, 'A')
+    a.deck.addBot({ ...CFG, id: 'one' })
+    const b = open(storage, 'B')
+    const usage = { promptTokens: 118, completionTokens: 13 }
+    await a.deck.startBot('one')
+    a.runs[0].onState({ session: { ...usage, messages: 1 }, hourCount: 1 })
+    a.deck.stopBot('one')
+    await a.deck.startBot('one')
+    const rt = a.deck.bots[0].rt
+    expect(rt.session).toEqual({ promptTokens: 0, completionTokens: 0, messages: 0 })
+    expect(rt.hourCount).toBe(0)
+    vi.setSystemTime(Date.now() + STALE_MS + 1)
+    expect(await b.deck.startBot('one')).toBe(true)
+    b.runs[0].onState({ session: usage })
+    a.deck.refreshLeases()
+    expect(rt).toMatchObject({ otherTab: true, status: 'stopped' })
+    expect(a.runs[1].stop).toHaveBeenCalledOnce()
+    expect(b.runs[0].canRun()).toBe(true)
+    a.runs[1].onLateUsage(usage)
+    b.deck.dispose()
+    a.deck.dispose()
+    expect(JSON.parse(storage.getItem(CONFIG_KEY)).lifetime.one).toEqual({
+      promptTokens: 354, completionTokens: 39,
+    })
+  })
+
+  it.each(['localStorage', 'sessionStorage'])('tolerates a throwing %s getter', name => {
+    const getter = vi.spyOn(window, name, 'get').mockImplementation(() => { throw new Error('denied') })
+    try {
+      const deck = createBotStore()
+      expect(deck.storageDegraded).toBe(name === 'localStorage')
+      expect(deck.leaseDegraded).toBe(name === 'localStorage')
+      deck.dispose()
+    } finally {
+      getter.mockRestore()
+    }
+  })
+})

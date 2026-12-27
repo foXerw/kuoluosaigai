@@ -31,8 +31,14 @@
         <meter aria-label="每小时发言剩余额度" min="0" :max="hourlyCap" :value="hourLeft" :low="hourlyCap * 0.2" :optimum="hourlyCap"></meter></span>
     </div>
 
-    <p v-if="bot.budget" class="bot-card__hint">
-      估算费用 {{ cost }} / {{ bot.budget.limit }} · 每次启动最多 {{ bot.budget.requests }} 次请求
+    <p v-if="activeBudget" class="bot-card__hint">
+      估算费用 {{ cost }} / {{ activeBudget.limit }} · 每次启动最多 {{ activeBudget.requests }} 次请求
+    </p>
+    <p v-if="budgetPending" class="bot-card__hint">预算已修改，重新启动后生效。</p>
+    <p v-if="bot.rt.attempts" class="bot-card__hint">
+      已请求 {{ bot.rt.attempts }} 次（含重试）
+      <span v-if="bot.rt.lastLatencyMs != null"> · 最近成功耗时 {{ bot.rt.lastLatencyMs }} ms</span>
+      <span v-if="bot.rt.lastErrorKind"> · 最近错误 {{ bot.rt.lastErrorKind }}</span>
     </p>
     <footer class="bot-card__ops">
       <button class="bot-card__start" :disabled="startDisabled" @click="$emit('start')">▶ 启动</button>
@@ -127,7 +133,13 @@ export default {
   },
   computed: {
     budgetValid() { return validBudget(this.pricing) },
-    cost() { return estimatedCost(this.bot.budget, this.bot.rt.session).toFixed(5) },
+    activeBudget() {
+      return 'activeBudget' in this.bot.rt ? this.bot.rt.activeBudget : this.bot.budget
+    },
+    budgetPending() {
+      return ['limit', 'requests', 'input', 'output'].some(k => this.activeBudget?.[k] !== this.bot.budget?.[k])
+    },
+    cost() { return estimatedCost(this.activeBudget, this.bot.rt.session).toFixed(5) },
     running() {
       return RUNNING_STATUSES.includes(this.bot.rt.status)
     },

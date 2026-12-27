@@ -108,7 +108,7 @@ export function createServer(opts = {}) {
   let ready = false
   const httpServer = http.createServer(async (req, res) => {
     if (req.url.split('?')[0] !== '/readyz') return serveStatic(req, res)
-    const available = await assetsReady() && ready && httpServer.listening && deviceStore.readable()
+    const available = await assetsReady() && ready && httpServer.listening && deviceStore.ready()
     res.writeHead(available ? 204 : 503, { 'cache-control': 'no-store' })
     res.end()
   })
@@ -121,6 +121,7 @@ export function createServer(opts = {}) {
   // P3 设备通道：/device 路径专用；与参与者协议完全隔离（不占房、不计在线、不进历史）。
   const deviceStore = createDeviceStore({
     file: devicesFile,
+    onBlocked: () => console.error('设备表写锁持续占用或不可读。请核对 KUO_DEVICES_FILE.lock 的持有者，停写前不要删除锁。'),
     onUnavailable: () => console.error('设备表不可用，已暂停写入。请检查 KUO_DEVICES_FILE 的权限，或从备份恢复有效的 v1 文件。'),
   })
   const relay = createRelay({

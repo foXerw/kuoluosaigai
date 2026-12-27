@@ -77,6 +77,29 @@ describe('ChatRoom', () => {
     return w
   }
 
+  it('shows a temporary draft entry after removing the still-connected private room', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    s.emit({ type: 'joined', roomId: 'abc123', online: 1 })
+    await w.vm.$nextTick()
+    await w.get('.chat__btn--rooms').trigger('click')
+    await w.get('.drawer__row--private .drawer__remove').trigger('click')
+    expect(w.find('.drawer__row--private').exists()).toBe(false)
+    const field = w.get('.chat__field')
+    await field.setValue('original draft')
+    s.emit({ type: 'joined', roomId: 'amber', online: 1 })
+    await w.vm.$nextTick()
+    await field.setValue('current draft')
+    expect(w.get('.drawer__row--private').text()).toContain('临时草稿')
+    await w.get('.drawer__row--private .draft button').trigger('click')
+    expect(w.get('.drawer__row--private textarea').element.value).toBe('original draft')
+    w.vm.discardDraft('abc123')
+    await w.vm.$nextTick()
+    expect(w.find('.drawer__row--private').exists()).toBe(false)
+    expect(field.element.value).toBe('current draft')
+  })
+
   it('keeps pending sends protected and reconciles late receipts while viewing a draft', async () => {
     const w = mountRoom()
     await flush()

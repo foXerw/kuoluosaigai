@@ -1,6 +1,6 @@
 // 跨标签页 bot 租约（TabLease）——同一 bot 在两个标签双开会双份 token 互相触发，
 // 用 localStorage 里的租约表 `{ [botId]: {tabId, ts} }` 做心跳互斥。纯 ESM 模块，
-// 不依赖 Vue、不 import 其他 src/bots 模块；storage/tabId/now/sleep 全可注入便于测试。
+// 不依赖 Vue；storage/tabId/now/sleep 全可注入便于测试。
 //
 // acquire 采用「读-改-写 + 写后 sleep(RECHECK_MS) 复查」：两标签同时点启动时双方都会
 // 覆盖写入，但复查时只有最后落盘的 holder 是本 tab 的一方返回 true（B20）。
@@ -9,6 +9,8 @@
 // 降级语义：storage 读/写抛异常（配额/隐私模式）→ degraded 置 true，acquire 仍返回
 // true——互斥能力降级但不阻断功能。注意租约值是坏 JSON 不算 IO 故障：视为空表重建，
 // 不置 degraded。
+
+import { safeStorage } from './storage'
 
 export const LEASE_KEY = 'kuoluosaigai:bots:lease'
 // HEARTBEAT_MS 单点定义在 core（终审 M4：曾有第二份 15000 巧合相等而静默脱钩），
@@ -32,12 +34,13 @@ const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
  *   release: (botId: string) => void,
  *   releaseAll: () => void,
  *   heartbeat: (botId: string) => void,
+ *   owns: (botId: string) => boolean,
  *   isHeldElsewhere: (botId: string) => boolean,
  *   get degraded: () => boolean,
  * }}
  */
 export function createTabLease({
-  storage = globalThis.localStorage,
+  storage = safeStorage(),
   // 终审 #1：http 部署（非 secure context）没有 crypto.randomUUID——直接调用会
   // TypeError 炸 App created()。tabId 只需同机唯一（跨 tab 互异即可），不需密码学强度：
   // 时间戳 36 进制 + Math.random 熵足够，且两次构造几乎不可能重号。
@@ -45,7 +48,7 @@ export function createTabLease({
   now = Date.now,
   sleep = defaultSleep,
 } = {}) {
-  let degraded = false
+  let degraded = !!storage.memoryOnly
 
   /**
    * 读租约表。返回 null 表示 storage 读取故障（已置 degraded）；
@@ -89,7 +92,7 @@ export function createTabLease({
    * 尝试取得 botId 的本 tab 持有权。
    * - 他 tab 新鲜租约 → 不写、直接 false；
    * - 空闲 / 本 tab / 陈旧（now - ts ≥ STALE_MS）→ 覆盖写入（接管/续期），
-   *   sleep(RECHECK_MS) 后复查：holder 仍为本 tab（或条目消失）→ true，被抢 → false；
+   *   sleep(RECHECK_MS) 后复查：holder 仍为本 tab→ true，被抢 → false；
    * - 存储读写故障 → true（互斥降级不阻断）。
    */
   async function acquire(botId) {
@@ -105,7 +108,13 @@ export function createTabLease({
     const after = readTable()
     if (after === null) return true
     const rechecked = after[botId]
-    return !rechecked || rechecked.tabId === tabId
+    return rechecked?.tabId === tabId
+  }
+
+  // 过期只允许接管。尚未被接管的持有者可以继续续约。
+  function owns(botId) {
+    const entry = readTable()?.[botId]
+    return entry ? entry.tabId === tabId : degraded
   }
 
   /** 刷新本 tab 条目的 ts；条目不存在或已易主则不写。 */
@@ -156,6 +165,7 @@ export function createTabLease({
     release,
     releaseAll,
     heartbeat,
+    owns,
     isHeldElsewhere,
     get degraded() {
       return degraded

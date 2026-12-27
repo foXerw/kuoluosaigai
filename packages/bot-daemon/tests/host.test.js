@@ -645,3 +645,24 @@ describe('snapshot 与观测汇（Task 1 的端口在此接线）', () => {
     await expect(ctx.host.converge(validCfg({ bots: [] }))).resolves.toBeTruthy() // 删除路径的 ORPHAN warn 也吞得住
   })
 })
+
+it('tracks budget creation, changes and removal without restarting or resetting a live runner', async () => {
+  const budget = { requests: 10, input: 2, output: 8, limit: 0.5 }
+  const cfg = b => validCfg({ bots: [{ ...makeRaw().bots[0], ...(b && { budget: b }) }] })
+  const ctx = setup(cfg(budget))
+  await ctx.host.boot()
+  const change = async b => {
+    const report = await ctx.host.converge(cfg(b))
+    expect(report.changed).toEqual(['lixiao'])
+    expect(report.needsBotRestart).toBe(true)
+  }
+  const same = await ctx.host.converge(cfg({ input: 2, output: 8, limit: 0.5, requests: 10 }))
+  expect(same.changed).toEqual([])
+  await change({ ...budget, limit: 0.01, requests: 1 })
+  expect(ctx.log.hasWarn('0.5 / 10')).toBe(true)
+  await change(null)
+  await change({ ...budget, requests: 1 })
+  expect(ctx.calls.opts).toHaveLength(1)
+  expect(optsOf(ctx.calls, 'lixiao').bot.budget).toEqual(budget)
+  expect(ctx.calls.runners.lixiao.stopped).toBe(0)
+})

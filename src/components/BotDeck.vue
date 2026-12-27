@@ -2,6 +2,7 @@
   <div v-focus-dialog class="deck" role="dialog" aria-modal="true" aria-label="BOT DECK">
     <header class="deck__top">
       <span class="deck__title">&gt; BOT DECK // 个人 AI Bot 控制台</span>
+      <span v-if="store.saving" role="status">正在保存…</span>
       <button class="deck__close" aria-label="关闭" @click="$emit('close')">✕</button>
     </header>
 
@@ -20,8 +21,11 @@
     </nav>
 
     <div v-if="deckMode === 'local'" class="deck__body">
+      <p v-if="store.storageConflict" role="alert" class="deck__warn deck__warn--yellow">
+        其他页面修改了配置。冲突的内容未写入，请复制需要保留的修改，再刷新核对。
+      </p>
       <p v-if="store.storageDegraded" class="deck__warn deck__warn--yellow">
-        &gt; ⚠ localStorage 写入失败——本次配置仅存内存，刷新即丢（B17）。
+        &gt; ⚠ 本地存储不可用，本次配置仅存内存，刷新即丢。
       </p>
       <p v-if="store.leaseDegraded" class="deck__warn deck__warn--yellow">
         &gt; ⚠ 存储异常，跨标签互斥降级——多标签同开一个 bot 会双份烧 token。
@@ -112,6 +116,10 @@
 
       <section class="deck__sec">
         <h3 class="deck__sec-title">&gt; EXPORT</h3>
+        <p v-if="multipleModels" class="deck__warn">
+          常驻端每份配置只使用一个服务商和模型。导出后请核对每个机器人的模型和单价。
+        </p>
+        <p v-if="exportError" role="alert" class="deck__errline">{{ exportError }}</p>
         <button class="deck__export" type="button" @click="exportConfig">⇩ 导出 saigai-bot.config.js</button>
         <p class="deck__note">&gt; 仅在本机内存里生成文件并触发下载，全程无任何网络请求；API key 写成 process.env.KUO_LLM_KEY 占位，明文 key 不进文件（A1/§8.1.1）。</p>
       </section>
@@ -141,6 +149,13 @@ import { buildConfigFile } from '../bots/export'
 import { LEASE_KEY } from '../bots/lease'
 import { PUBLIC_ROOM_IDS } from '../theme/channels'
 
+// Two tabs can create their first bot before either has seen the other's ID.
+function localId(prefix) {
+  const bytes = globalThis.crypto?.getRandomValues?.(new Uint8Array(10))
+  if (bytes) return prefix + '-' + Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('')
+  return prefix + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
+}
+
 export default {
   directives: { focusDialog },
   name: 'BotDeck',
@@ -169,10 +184,14 @@ export default {
         roomId: this.initialRoomId || PUBLIC_ROOM_IDS[0] || '',
       },
       createError: '',
+      exportError: '',
       provError: '', // 终审 #9：provider 删除被拒时的行内提示
     }
   },
   computed: {
+    multipleModels() {
+      return new Set(this.store.bots.map(b => JSON.stringify([b.providerId, b.model]))).size > 1
+    },
     atMax() {
       return this.store.bots.length >= MAX_BOTS
     },
@@ -208,7 +227,7 @@ export default {
       const name = this.prov.name.trim()
       const baseUrl = this.prov.baseUrl.trim()
       if (!name || !baseUrl) return // 名称/baseUrl 缺一不提交
-      this.store.addProvider({ name, baseUrl, apiKey: this.prov.apiKey })
+      this.store.addProvider({ id: localId('provider'), name, baseUrl, apiKey: this.prov.apiKey })
       this.prov = { name: '', baseUrl: '', apiKey: '' } // key 输入即清（不回显残留）
     },
     // 终审 #9：provider 删除入口——store.removeProvider 无引用守卫（历史语义保持），
@@ -234,6 +253,7 @@ export default {
         return
       }
       const res = this.store.addBot({
+        id: localId('bot'),
         name,
         persona: this.form.persona,
         chattiness: Number(this.form.chattiness),
@@ -255,7 +275,14 @@ export default {
     // apiKey 由序列化器统一写 process.env.KUO_LLM_KEY 占位（A1），store 里的明文 key
     // 在 buildConfigFile 层就没有导出面。
     exportConfig() {
-      const text = buildConfigFile({ providers: this.store.providers, bots: this.store.bots })
+      let text
+      this.exportError = ''
+      try {
+        text = buildConfigFile({ providers: this.store.providers, bots: this.store.bots })
+      } catch (e) {
+        this.exportError = '无法导出，请检查机器人的预算和配置。'
+        return
+      }
       const blob = new Blob([text], { type: 'text/javascript;charset=utf-8' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')

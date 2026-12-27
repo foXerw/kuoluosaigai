@@ -51,8 +51,8 @@ async function parseResponse(res) {
   const usage = data?.usage || {}
   return {
     text: content.trim(),
-    promptTokens: Number.isFinite(usage.prompt_tokens) ? usage.prompt_tokens : 0,
-    completionTokens: Number.isFinite(usage.completion_tokens) ? usage.completion_tokens : 0,
+    promptTokens: Number.isSafeInteger(usage.prompt_tokens) && usage.prompt_tokens > 0 ? usage.prompt_tokens : 0,
+    completionTokens: Number.isSafeInteger(usage.completion_tokens) && usage.completion_tokens > 0 ? usage.completion_tokens : 0,
   }
 }
 

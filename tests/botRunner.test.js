@@ -110,6 +110,9 @@ function makeRunner(opts = {}) {
     sleep,
     WebSocketImpl: StubSocket,
     fetchImpl,
+    canRun: opts.canRun,
+    onLateUsage: opts.onLateUsage,
+    onDiagnostic: opts.onDiagnostic,
     onState: (p) => patches.push(p),
     onEvent: (t, payload) => events.push({ t, payload }),
     ...(opts.gate ? { gate: opts.gate } : {}), // P1 Task 2：gate 端口透传位（缺省不加键）
@@ -206,6 +209,34 @@ describe('createBotRunner', () => {
     expect(ctx.fetchImpl).not.toHaveBeenCalled()
     expect(ctx.sleepQ).toHaveLength(0)
     expect(ctx.runner.getState().status).toBe('open')
+  })
+
+  it('records one charge after stop without publishing a message or a session patch', async () => {
+    const response = deferred()
+    const onLateUsage = vi.fn()
+    const ctx = makeRunner({ rng: always(0), sleepMode: 'auto', onLateUsage,
+      fetchImpl: vi.fn(() => response.promise) })
+    const socket = land(ctx)
+    socket.emit(msgFrame())
+    await flush()
+    ctx.runner.stop()
+    const count = ctx.patches.length
+    response.resolve(llmOk('late'))
+    await flush()
+    expect(onLateUsage).toHaveBeenCalledExactlyOnceWith({ promptTokens: 11, completionTokens: 7 })
+    expect(ctx.patches).toHaveLength(count)
+    expect(framesOf(socket).some(f => f.type === 'message')).toBe(false)
+  })
+
+  it.each([0, 1])('checks ownership before fetch and before sending (allowed attempts %i)', async allowed => {
+    let checks = 0
+    const ctx = makeRunner({ rng: always(0), sleepMode: 'auto', canRun: () => checks++ < allowed })
+    const socket = land(ctx)
+    socket.emit(msgFrame())
+    await flush()
+    expect(ctx.fetchImpl).toHaveBeenCalledTimes(allowed)
+    expect(framesOf(socket).some(f => f.type === 'message')).toBe(false)
+    ctx.runner.stop()
   })
 
   it('charges a late reply once to both visible totals and budget without sending it across rooms', async () => {

@@ -68,6 +68,13 @@ describe('LlmError', () => {
 })
 
 describe('chatCompletion 成功路径', () => {
+  it('does not subtract malformed token usage from existing totals', async () => {
+    const usage = { prompt_tokens: -1, completion_tokens: 1.5 }
+    const out = await chatCompletion({ provider, model: 'test', messages: [],
+      fetchImpl: async () => res(200, { ...okBody, usage }) })
+    expect(out).toMatchObject({ promptTokens: 0, completionTokens: 0 })
+  })
+
   it('成功: POST {baseUrl}/chat/completions，header Authorization: Bearer <key>，body {model,temperature,messages}；返回 trim 后 text 与 usage', async () => {
     const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'hi' }]
     const fetchImpl = vi.fn(async () => res(200, okBody))

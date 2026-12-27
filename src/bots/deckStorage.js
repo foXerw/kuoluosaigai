@@ -1,0 +1,141 @@
+import { CONFIG_KEY, MAX_BOTS, SCHEMA_VERSION } from 'kuoluosaigai-bot-core'
+
+const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+const indexed = rows => new Map(rows.map(row => [row.id, row]))
+
+// Only this tab's edits belong in its write set. Keeping a separate local
+// baseline prevents a later usage flush from reverting another tab's changes.
+function mergeDeck(base, local, disk, conflict) {
+  if (disk?.version !== SCHEMA_VERSION || !Array.isArray(disk.bots) || !Array.isArray(disk.providers)) {
+    conflict()
+    return null
+  }
+  const lifetime = new Map(Object.entries(disk.lifetime || {}))
+  const localProviders = indexed(local.providers)
+  for (const key of ['providers', 'bots']) {
+    const before = indexed(base[key])
+    const after = indexed(local[key])
+    const current = indexed(disk[key])
+    for (const id of new Set([...before.keys(), ...after.keys()])) {
+      const prev = before.get(id)
+      const next = after.get(id)
+      const saved = current.get(id)
+      if (equal(prev, next) || equal(saved, next)) continue
+      // Treat an endpoint and its key as one unit. A new bot must not be
+      // silently associated with a different provider with the same id.
+      const providerChanged = key === 'bots' && next?.providerId && prev?.providerId !== next.providerId &&
+        !equal(localProviders.get(next.providerId), disk.providers.find(p => p.id === next.providerId))
+      const inUse = key === 'providers' && !next && disk.bots.some(b => b.providerId === id &&
+        !base.bots.some(old => old.id === b.id && old.providerId === id))
+      const full = key === 'bots' && !prev && current.size >= MAX_BOTS
+      if (!equal(prev, saved) || providerChanged || inUse || full) {
+        conflict()
+        continue
+      }
+      if (next) current.set(id, next)
+      else {
+        current.delete(id)
+        if (key === 'bots') lifetime.delete(id)
+      }
+    }
+    disk[key] = [...current.values()]
+  }
+
+  for (const { id } of disk.bots) {
+    const usage = local.lifetime[id]
+    if (!usage) continue
+    const totals = lifetime.get(id) || {}
+    for (const key of ['promptTokens', 'completionTokens']) {
+      const delta = usage[key] - (base.lifetime[id]?.[key] || 0)
+      if (delta > 0) totals[key] = (Number(totals[key]) || 0) + delta
+    }
+    if (Object.keys(totals).length) lifetime.set(id, totals)
+  }
+  disk.lifetime = Object.fromEntries(lifetime)
+  return disk
+}
+
+export function createDeckStorage(storage, setFlag, locks) {
+  let baseline
+  let original
+  let pending
+  let scheduled = false
+  const conflict = () => setFlag('storageConflict', true)
+
+  function flush() {
+    if (!pending) return
+    const local = pending
+    pending = null
+    setFlag('saving', false)
+    try {
+      const raw = storage.getItem(CONFIG_KEY)
+      let output = local
+      if (raw !== original) {
+        let disk
+        try { disk = JSON.parse(raw) } catch { return conflict() }
+        output = mergeDeck(baseline, local, disk, conflict)
+        if (!output) return
+      }
+      const encoded = JSON.stringify(output)
+      storage.setItem(CONFIG_KEY, encoded)
+      baseline = local
+      // A merged disk image may still contain edits absent from the UI.
+      original = equal(output, local) ? encoded : undefined
+    } catch {
+      setFlag('storageDegraded', true)
+    }
+  }
+
+  return {
+    memoryOnly: storage.memoryOnly,
+    getItem(key) {
+      flush()
+      original = storage.getItem(key)
+      return original
+    },
+    remember(payload) {
+      baseline = payload
+    },
+    // Recheck after the lease wait, before launching with a possibly stale
+    // budget, endpoint or API key. Other bots' usage is irrelevant.
+    canStart(id) {
+      flush()
+      let raw
+      try {
+        raw = storage.getItem(CONFIG_KEY)
+      } catch {
+        setFlag('storageDegraded', true)
+        return true
+      }
+      if (raw === original) return true
+      try {
+        const disk = JSON.parse(raw)
+        const bot = baseline.bots.find(b => b.id === id)
+        const provider = p => p.id === bot.providerId
+        if (disk.version === SCHEMA_VERSION && equal(bot, disk.bots.find(b => b.id === id)) &&
+          equal(baseline.providers.find(provider), disk.providers.find(provider))) return true
+      } catch { /* invalid external edit */ }
+      conflict()
+      return false
+    },
+    setItem(key, raw) {
+      pending = JSON.parse(raw)
+      if (!locks) return flush()
+      if (scheduled) return
+      scheduled = true
+      setFlag('saving', true)
+      const save = () => {
+        scheduled = false
+        flush()
+      }
+      // Serialize cooperating tabs on secure origins. On pagehide flush
+      // synchronously as the browser may discard queued callbacks.
+      try {
+        locks.request(key, save).catch(save)
+      } catch {
+        save()
+      }
+    },
+    flush,
+  }
+}

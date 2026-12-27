@@ -70,6 +70,9 @@ function between(rng, [lo, hi]) {
  *   rng?: () => number, now?: () => number, sleep?: (ms: number) => Promise<void>,
  *   WebSocketImpl?: typeof WebSocket, fetchImpl?: typeof fetch,
  *   onState?: (patch: object) => void,
+ *   canRun?: () => boolean,
+ *   onLateUsage?: (usage: { promptTokens: number, completionTokens: number }) => void,
+ *   onDiagnostic?: (patch: object) => void,
  *   onEvent?: (type: 'activity'|'nick'|'stopped'|'error'|'warn', payload?: any) => void,
  *     // Q7 观测事件：'error' → {kind, message, fatal}；'warn' → {reason}（降级停用报因）
  *   gate?: { allowSpeak: (mentions?: boolean) => boolean, quietNow?: () => boolean },
@@ -94,6 +97,9 @@ export function createBotRunner({
   sleep = defaultSleep,
   WebSocketImpl,
   fetchImpl = globalThis.fetch,
+  canRun = () => true,
+  onLateUsage,
+  onDiagnostic,
   onState,
   onEvent,
   gate, // Q9/§12 schedule 刹车端口（deck 注入；缺省 → 现状行为）
@@ -126,13 +132,13 @@ export function createBotRunner({
   const budget = bot.budget
   let unpriced = false
   function checkBudget() {
-    if (!budget) return
-    if (!validBudget(budget) || unpriced || requests >= budget.requests ||
-      estimatedCost(budget, session) >= budget.limit) {
+    if (budget && (!validBudget(budget) || unpriced || requests >= budget.requests ||
+      estimatedCost(budget, session) >= budget.limit)) {
       stop(unpriced ? '缺少用量，预算保护已暂停调用' : '本次运行的费用或请求额度已用完，请检查预算', true)
       throw new Error('Budget guard')
     }
     requests++
+    onDiagnostic?.({ attempts: requests })
   }
   let nick = typeof bot.nick === 'string' && bot.nick ? bot.nick : null
   let selfId = null
@@ -349,11 +355,13 @@ export function createBotRunner({
         ? Math.min(sampleTargetLength(humanizeRng), drowsy ? HUMANIZE_DEFAULTS.drowsyMaxTarget : 30)
         : null
       let res
+      let requestedAt
       try {
         res = await chatCompletion({
           beforeRequest() {
-            if (!started || epoch !== roomEpoch || rhythm.cooldownRemaining()) throw new Error('Cancelled')
+            if (!started || epoch !== roomEpoch || rhythm.cooldownRemaining() || !canRun()) throw new Error('Cancelled')
             checkBudget()
+            requestedAt = now()
           },
           provider,
           model: bot.model,
@@ -383,7 +391,9 @@ export function createBotRunner({
         // Q7：两类都上报观测端口（fatal 布尔区分）——静默放弃正是 24/7 daemon 的
         // 「哑巴 bot」盲区。非 LlmError 异常（含畸形输入兜底）不发事件：kind/message
         // 契约只认 LlmError，不拼其 detail/响应体/请求配置（红线 B9/A3 不许 widening）。
+        if (!started) return
         if (err instanceof LlmError) {
+          onDiagnostic?.({ lastErrorKind: err.kind })
           const isFatal = err.kind === 'auth'
           onEvent?.('error', { kind: err.kind, message: redact(err.message), fatal: isFatal })
           if (isFatal) stop('TOKEN 失效', true)
@@ -392,7 +402,12 @@ export function createBotRunner({
       }
       // A room change invalidates the reply, not the paid completion. Publish
       // one counter for budget enforcement, the session and the deck totals.
-      if (!started) return
+      if (!started) {
+        // Only the single settled promise owns this charge, never a state replay.
+        onLateUsage?.({ promptTokens: res.promptTokens, completionTokens: res.completionTokens })
+        return
+      }
+      onDiagnostic?.({ lastLatencyMs: Math.max(0, now() - requestedAt), lastErrorKind: null })
       if (budget && (res.promptTokens <= 0 || res.completionTokens <= 0)) unpriced = true
       // token 用量按「一次成功的 LLM 调用」记一次——沉默/空回复同样产生真实花费，
       // 不能因为没发消息就漏记（messages 才按实际发出的条数逐条累加）。
@@ -440,6 +455,7 @@ export function createBotRunner({
         }
         const text = Array.from(segments[i] || '').slice(0, 280).join('')
         if (!text) continue
+        if (!started || !canRun()) return
         const receipt = requestId()
         const roomId = connection.currentRoomId
         if (!connection.send({ type: 'message', roomId, requestId: receipt, text, badge })) return // 非 open 静默放弃

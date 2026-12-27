@@ -17,7 +17,7 @@
 // bot 参与比较的字段（cfg 形状归 Task 4 validateConfig：除 id/name/persona/room/
 // chattiness/temperature 恒在场外，hourlyBudget/rawPrompt 是"未配=键不存在"的可选字段，
 // 缺省≠0（R24），所以「未配↔配置」的往返也必须算变更）。
-const BOT_COMPARE_KEYS = ['name', 'persona', 'room', 'chattiness', 'temperature', 'hourlyBudget', 'rawPrompt']
+const BOT_COMPARE_KEYS = ['name', 'persona', 'room', 'chattiness', 'temperature', 'hourlyBudget', 'budget', 'rawPrompt']
 
 function botsById(c) {
   const m = new Map()
@@ -42,7 +42,7 @@ function canonical(v) {
   return v === undefined ? null : v
 }
 
-function limitsEqual(a, b) {
+function configEqual(a, b) {
   const ca = canonical(a === undefined ? null : a)
   const cb = canonical(b === undefined ? null : b)
   return JSON.stringify(ca) === JSON.stringify(cb)
@@ -62,7 +62,7 @@ function botDiffers(prevBot, nextBot) {
 export function changedBotFields(prevBot, nextBot) {
   const keys = []
   for (const k of BOT_COMPARE_KEYS) {
-    if (prevBot[k] !== nextBot[k]) keys.push(k)
+    if (k === 'budget' ? !configEqual(prevBot[k], nextBot[k]) : prevBot[k] !== nextBot[k]) keys.push(k)
   }
   return keys
 }
@@ -100,7 +100,7 @@ export function diffConfigs(prev, next) {
   for (const id of prevBots.keys()) {
     if (!nextBots.has(id)) removed.push(id)
   }
-  const limitsChanged = !limitsEqual(prev ? prev.limits : undefined, next ? next.limits : undefined)
+  const limitsChanged = !configEqual(prev ? prev.limits : undefined, next ? next.limits : undefined)
   const serverUrlChanged = urlOf(prev) !== urlOf(next)
   const providerChanged =
     JSON.stringify(canonical(providerOf(prev))) !== JSON.stringify(canonical(providerOf(next)))

@@ -119,7 +119,7 @@ export function createNullLease() {
  * Task 4 切分：即原 createBotStore 的逻辑主体，返回值与其同形）。
  * @param {{
  *   storage: { getItem: (k: string) => string | null, setItem: (k: string, v: string) => void, removeItem: (k: string) => void },
- *   lease?: { acquire: Function, release: Function, releaseAll: Function, heartbeat: Function, isHeldElsewhere: Function, degraded: boolean },
+ *   lease?: { acquire: Function, release: Function, releaseAll: Function, heartbeat: Function, owns?: Function, isHeldElsewhere: Function, degraded: boolean },
  *   reactiveImpl?: (o: object) => object,
  *   getOwnerNick?: () => string | null,
  *   wsUrl?: string,
@@ -225,7 +225,9 @@ export function createDeck({
     providers: [],
     bots: [], // 每项 = reactive({ ...cfg, rt: {...}, bufferFrames() })
     lifetime: {}, // botId → {promptTokens, completionTokens}（跨重启累计）
-    storageDegraded: false,
+    storageDegraded: !!storage.memoryOnly,
+    storageConflict: false,
+    saving: false,
     get leaseDegraded() {
       return !!lease.degraded
     },
@@ -342,6 +344,12 @@ export function createDeck({
         rt.status = 'stopped' // 终审 #3：失败回滚，别永挂 CONNECTING
         return false
       }
+      if (storage.canStart && !storage.canStart(id)) {
+        lease.release(id)
+        rt.status = 'stopped'
+        rt.error = '配置已在其他页面更改，请刷新后启动'
+        return false
+      }
       const stale = runners.get(id) // 上次运行的实例（缓冲/终态遗留）：让位新 runner
       if (stale) {
         try { stale.stop() } catch (e) { /* noop */ }
@@ -356,6 +364,13 @@ export function createDeck({
         rt.error = '启动失败'
         return false
       }
+      rt.session = { promptTokens: 0, completionTokens: 0, messages: 0 }
+      rt.hourCount = 0
+      rt.rev = 0
+      rt.activeBudget = item.budget ? { ...item.budget } : null
+      rt.attempts = 0
+      rt.lastLatencyMs = null
+      rt.lastErrorKind = null
       runners.set(id, runner)
       running.add(id)
       // rt.status 已在 acquire 前置为 connecting（终审 #3 双保险），胜者直接续用
@@ -399,12 +414,11 @@ export function createDeck({
      * 租约状态重查（审查轮 1 Finding #1）：消费方（Task 9 面板）收到 window 'storage'
      * 事件（LEASE_KEY）后调本方法——租约结构/新鲜度/tabId 排除只此一份权威判定
      * （lease.isHeldElsewhere），组件不得复刻解析器。
-     * 语义：非运行态 bot 以 isHeldElsewhere 重设 rt.otherTab；本 tab 运行中的 bot
-     * 跳过——其 otherTab 归 start/stop 生命周期语义管（防 acquire 窗口期竞态误标）。
+     * 运行中发现租约易主时立即停止，包括在途请求和排队回复。
      */
     refreshLeases() {
       for (const item of store.bots) {
-        if (running.has(item.id)) continue
+        if (running.has(item.id) && checkOwnership(item.id)) continue
         item.rt.otherTab = lease.isHeldElsewhere(item.id)
       }
     },
@@ -424,6 +438,7 @@ export function createDeck({
     dispose() {
       if (disposed) return
       disposed = true
+      const dirtyUsage = !!lifetimeTimer
       if (tickTimer) {
         clearInterval(tickTimer)
         tickTimer = null
@@ -442,7 +457,8 @@ export function createDeck({
       intent.clear()
       lease.releaseAll()
       schedulers.clear()
-      persist() // 最终落盘 lifetime（B12：dispose 前冲刷）
+      if (dirtyUsage || !storage.remember) persist()
+      storage.flush?.()
     },
   })
 
@@ -467,6 +483,15 @@ export function createDeck({
       },
       bufferFrames: () => store.getBuffer(cfg.id), // 委托糖（裁定 F3：getBuffer 是权威入口）
     }
+  }
+
+  function checkOwnership(id) {
+    if (disposed || !running.has(id)) return false
+    if (!lease.owns || lease.owns(id)) return true
+    stopBotInternal(id)
+    const item = findBot(id)
+    if (item) item.rt.otherTab = lease.isHeldElsewhere(id)
+    return false
   }
 
   function stopBotInternal(id) {
@@ -528,6 +553,11 @@ export function createDeck({
   }
 
   function loadInto() {
+    readStoredDeck()
+    storage.remember?.(JSON.parse(serialize()))
+  }
+
+  function readStoredDeck() {
     let raw
     try {
       raw = storage.getItem(CONFIG_KEY)
@@ -596,7 +626,7 @@ export function createDeck({
     }
   }
 
-  function persist() {
+  function serialize() {
     const payload = {
       version: SCHEMA_VERSION,
       providers: store.providers.map((p) => pick(p, PROVIDER_KEYS)),
@@ -606,8 +636,12 @@ export function createDeck({
     for (const [k, v] of Object.entries(store.lifetime)) {
       payload.lifetime[k] = { promptTokens: v.promptTokens || 0, completionTokens: v.completionTokens || 0 }
     }
+    return JSON.stringify(payload)
+  }
+
+  function persist() {
     try {
-      storage.setItem(CONFIG_KEY, JSON.stringify(payload))
+      storage.setItem(CONFIG_KEY, serialize())
       lastPersistAt = now()
     } catch (e) {
       store.storageDegraded = true // B17：写失败 → 仅内存，不抛
@@ -635,6 +669,12 @@ export function createDeck({
       now,
       WebSocketImpl: deps.WebSocketImpl,
       sleep: deps.sleep,
+      canRun: () => checkOwnership(item.id),
+      onDiagnostic: patch => Object.assign(item.rt, patch),
+      // 一个 runner 对应一次启动。迟到响应不再向当前会话发布状态。
+      onLateUsage: ({ promptTokens, completionTokens }) => {
+        if (!disposed && findBot(item.id) === item) addLifetime(item.id, promptTokens, completionTokens)
+      },
       onState: (patch) => mergeState(item.id, patch),
       onEvent: (type, payload) => handleEvent(item.id, type, payload),
       // P4：拟人管道默认开；独立 humanizeRng 只在宿主显式注入时下传（否则 runner 用
@@ -670,6 +710,10 @@ export function createDeck({
     const dP = s.promptTokens - base.promptTokens
     const dC = s.completionTokens - base.completionTokens
     sessionBaselines.set(id, { promptTokens: s.promptTokens, completionTokens: s.completionTokens })
+    addLifetime(id, dP, dC)
+  }
+
+  function addLifetime(id, dP, dC) {
     if (dP <= 0 && dC <= 0) return
     if (!store.lifetime[id]) store.lifetime[id] = { promptTokens: 0, completionTokens: 0 }
     const lt = store.lifetime[id]
@@ -759,7 +803,9 @@ export function createDeck({
 
   function onGlobalTick() {
     if (disposed) return
-    for (const id of running) lease.heartbeat(id) // 心跳节奏由 store 驱动（T6 契约）
+    for (const id of running) {
+      if (checkOwnership(id)) lease.heartbeat(id)
+    }
     const rooms = currentRooms()
     for (const room of [...schedulers.keys()]) {
       if (!rooms.has(room)) schedulers.delete(room)

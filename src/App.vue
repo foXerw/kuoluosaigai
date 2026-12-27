@@ -35,6 +35,7 @@ import BotDeck from './components/BotDeck.vue'
 import ScanlineWipe from './components/ScanlineWipe.vue'
 import { pickChannel, reshuffleChannel } from './theme/channels'
 import { createBotStore } from './bots/store'
+import { LEASE_KEY } from './bots/lease'
 import { createRemoteStore } from './bots/remoteStore'
 
 // Safety fallback for the wipe phase. --wipe-ms is 600ms in src/styles/terminal.css;
@@ -116,11 +117,17 @@ export default {
     this.remoteStore = createRemoteStore({ wsUrl: this.wsUrl })
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', this.onUnload)
+      window.addEventListener('storage', this.checkBotLeases)
+      window.addEventListener('pageshow', this.checkBotLeases)
+      document.addEventListener('visibilitychange', this.checkBotLeases)
     }
   },
   beforeUnmount() {
     if (typeof window !== 'undefined') {
       window.removeEventListener('pagehide', this.onUnload)
+      window.removeEventListener('storage', this.checkBotLeases)
+      window.removeEventListener('pageshow', this.checkBotLeases)
+      document.removeEventListener('visibilitychange', this.checkBotLeases)
     }
     this.botStore.dispose()
     if (this.remoteStore) this.remoteStore.dispose()
@@ -147,6 +154,9 @@ export default {
     },
     openChat() {
       this.chatOpen = true
+    },
+    checkBotLeases(event) {
+      if (event.type !== 'storage' || !event.key || event.key === LEASE_KEY) this.botStore.refreshLeases()
     },
     openBotDeck() {
       this.botDeckOpen = true
