@@ -262,6 +262,8 @@ test('an idle tab preserves the deck and a lease transfer stops the old backgrou
   await b.locator('.bot-card').waitFor()
   const c = await tab()
   await c.locator('.shell__botdeck').click()
+  // count() does not wait for the lazy-loaded deck to mount in a new tab.
+  await c.getByRole('dialog', { name: 'BOT DECK' }).waitFor()
   assert.equal(await c.locator('.deck__prov').count(), 1)
   assert.equal(await c.locator('.bot-card').count(), 1)
   await a.locator('.bot-card__start').click()
