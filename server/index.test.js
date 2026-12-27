@@ -522,6 +522,34 @@ describe('chat server', () => {
       for (const x of [a, b, c]) x.ws.close()
     })
 
+    it('shares a burst across peers with live history and skips a saturated responder', async () => {
+      await boot({ historyReplyCap: 1, historyResLimit: 1 })
+      const peers = []
+      for (let i = 0; i < 4; i++) {
+        const c = await connect()
+        await nextFrame(c.received)
+        const joined = await joinRoom(c, 'amber')
+        peers.push({ ...c, self: joined.selfId })
+        if (i === 1) {
+          send(c, { type: 'message', text: 'available to the first two' })
+          await settle(80)
+        }
+      }
+      const [a, , late, reader] = peers
+      for (const c of peers) c.received.length = 0
+      for (let i = 0; i < 6; i++) send(reader, { type: 'history-req' })
+      await settle(100)
+      const counts = () => peers.map(c => c.received.filter(f => f.type === 'history-req').length)
+      expect(counts()).toEqual([3, 3, 0, 0])
+      send(a, { type: 'history-res', roomId: 'amber', to: reader.self, messages: [] })
+      await nextFrame(reader.received)
+      send(reader, { type: 'history-req' })
+      await settle(100)
+      expect(counts()).toEqual([3, 4, 0, 0])
+      expect(late.received).toEqual([])
+      for (const c of peers) c.ws.close()
+    })
+
     it('delivers history-res to the requester after the three-way same-room check', async () => {
       await boot()
       const a = await connect()

@@ -360,6 +360,75 @@ describe('ChatRoom', () => {
     expect(input.element.value).toBe('original')
   })
 
+  it('reconciles late receipts across rooms without clearing edits or newer drafts', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    const join = async roomId => {
+      s.emit({ type: 'joined', roomId, online: 1, selfId: 1 })
+      await w.vm.$nextTick()
+    }
+    await join('abc123')
+    const field = w.get('.chat__field')
+    vi.useFakeTimers()
+    try {
+      const submit = async text => {
+        await field.setValue(text)
+        await w.get('form').trigger('submit')
+        return framesOf(s).at(-1).requestId
+      }
+      const first = await submit('delayed')
+      await field.setValue('second')
+      await vi.advanceTimersByTimeAsync(10001)
+      expect(w.vm.editor.recovery).toHaveLength(1)
+      await join('amber')
+      await field.setValue('in amber')
+      await w.get('.chat__btn--rooms').trigger('click')
+      expect(w.get('.drawer__remove').element.disabled).toBe(true)
+      s.emit({ type: 'sent', requestId: first })
+      expect(field.element.value).toBe('in amber')
+      await join('abc123')
+      expect(w.vm.editor.recovery).toHaveLength(0)
+      expect(field.element.value).toBe('second')
+      const second = await submit('second')
+      await vi.advanceTimersByTimeAsync(10001)
+      s.emit({ type: 'sent', requestId: second })
+      await w.vm.$nextTick()
+      expect(field.element.value).toBe('')
+      expect(w.get('.drawer__remove').element.disabled).toBe(false)
+      const third = await submit('same')
+      await vi.advanceTimersByTimeAsync(10001)
+      await field.setValue('changed')
+      await field.setValue('same')
+      s.emit({ type: 'sent', requestId: third })
+      expect(w.vm.draft).toBe('same')
+      expect(await submit('same')).not.toBe(third)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('avoids submitting during IME composition and disables duplicate taps', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    s.emit({ type: 'joined', roomId: 'amber', online: 1, selfId: 1 })
+    await w.vm.$nextTick()
+    const field = w.get('.chat__field')
+    const button = w.get('.chat__send')
+    expect(button.element.disabled).toBe(true)
+    await field.setValue('输入')
+    await field.trigger('compositionstart')
+    await w.get('form').trigger('submit')
+    expect(framesOf(s).some(f => f.type === 'message')).toBe(false)
+    await field.trigger('compositionend')
+    expect(button.element.disabled).toBe(false)
+    await w.get('form').trigger('submit')
+    await field.setValue('下一条')
+    expect(button.element.disabled).toBe(true)
+    expect(framesOf(s).filter(f => f.type === 'message')).toHaveLength(1)
+  })
+
   it('times out without a receipt and retries with the same ID', async () => {
     const w = mountRoom()
     await flush()
@@ -428,6 +497,12 @@ describe('ChatRoom', () => {
     await list.trigger('scroll')
     s.emit({ type: 'join', roomId: 'nebula', ts: 1, nick: 'ANON-B' })
     await w.vm.$nextTick()
+    expect(list.element.scrollTop).toBe(75)
+    expect(w.get('.chat__latest').text()).not.toContain('条新消息')
+    s.emit({ type: 'message', id: 'first', nick: 'A', text: 'first', roomId: 'nebula', ts: 2 })
+    s.emit({ type: 'message', id: 'second', nick: 'B', text: 'second', roomId: 'nebula', ts: 3 })
+    await w.vm.$nextTick()
+    expect(w.get('.chat__latest').text()).toContain('2 条新消息')
     expect(list.element.scrollTop).toBe(75)
     await w.get('.chat__latest').trigger('click')
     expect(list.element.scrollTop).toBe(1000)

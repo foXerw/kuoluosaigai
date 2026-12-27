@@ -5,6 +5,24 @@
 export const HISTORY_RES_MAX = 200
 const HISTORY_RESPONSES_MAX = 12
 
+// The ws receiver limits the encoded frame, not JavaScript characters.
+// JSON escapes and four-byte characters can exceed it even below 200 rows.
+const wire = new TextEncoder()
+const wireLength = value => wire.encode(JSON.stringify(value)).byteLength
+export function historyReply(roomId, to, messages) {
+  const frame = { type: 'history-res', roomId, to, messages: [] }
+  let remaining = 256 * 1024 - wireLength(frame)
+  const start = Math.max(0, messages.length - HISTORY_RES_MAX)
+  for (let i = messages.length - 1; i >= start; i--) {
+    const cost = wireLength(messages[i]) + (frame.messages.length ? 1 : 0)
+    if (cost > remaining) break
+    remaining -= cost
+    frame.messages.push(messages[i])
+  }
+  frame.messages.reverse()
+  return frame.messages.length ? frame : null
+}
+
 // 浏览器与 daemon 共用。外层已校验当前房和窗口所属房。
 // from 由服务端按连接填入，同一窗口每个连接只占一份，重复响应不能挤掉其他人或重复计票。
 export function collectHistoryResponse(responses, frame, selfId) {

@@ -148,6 +148,54 @@ describe('createBotRunner', () => {
     vi.useRealTimers()
   })
 
+  it('waits for a matching join before spending, and retires stalled joins', async () => {
+    const ctx = makeRunner({ rng: always(0), sleepMode: 'auto' })
+    ctx.runner.start()
+    const first = StubSocket.instances[0]
+    first.open()
+    expect(ctx.runner.getState().status).toBe('connecting')
+    first.emit({ type: 'joined', roomId: 'other', selfId: 1, online: 1 })
+    first.emit(msgFrame())
+    ctx.runner.pokeIdle({ preRolled: true })
+    expect(ctx.runner.idleEligible()).toBe(false)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(first.closedRequested).toBe(true)
+    const second = StubSocket.instances[1]
+    second.open()
+    first.emit({ type: 'joined', roomId: 'roomA', selfId: 1, online: 1 })
+    expect(ctx.runner.getState().status).toBe('connecting')
+    expect(ctx.fetchImpl).not.toHaveBeenCalled()
+    second.emit({ type: 'joined', roomId: 'roomA', selfId: 2, online: 1 })
+    expect(ctx.runner.getState().status).toBe('open')
+    ctx.runner.switchRoom('roomB')
+    expect(ctx.runner.idleEligible()).toBe(false)
+    second.emit({ type: 'join-error', roomId: 'roomA', reason: 'full' })
+    await vi.advanceTimersByTimeAsync(1001)
+    expect(framesOf(second).filter(f => f.roomId === 'roomB')).toHaveLength(1)
+    ctx.runner.stop()
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(StubSocket.instances).toHaveLength(2)
+  })
+
+  it('cancels a queued model request when the transport goes away', async () => {
+    const ctx = makeRunner({ rng: always(0) })
+    const s = land(ctx)
+    s.emit(msgFrame())
+    s.fail(1012)
+    ctx.resolveSleep()
+    await flush()
+    expect(ctx.fetchImpl).not.toHaveBeenCalled()
+    expect(ctx.runner.getState().status).toBe('connecting')
+  })
+
+  it('limits retries for a stalled WebSocket handshake', async () => {
+    const ctx = makeRunner()
+    ctx.runner.start()
+    await vi.advanceTimersByTimeAsync(55000)
+    expect(StubSocket.instances).toHaveLength(4)
+    expect(ctx.runner.getState()).toMatchObject({ status: 'error', error: 'JOIN TIMEOUT' })
+  })
+
   it('limits actual API attempts including retries and halts once estimated cost reaches budget', async () => {
     const budget = { requests: 1, limit: 1, input: 2, output: 3 }
     const ctx = makeRunner({ bot: { budget }, rng: always(0), sleepMode: 'auto', fetchImpl: vi.fn(async () => httpError(503)) })

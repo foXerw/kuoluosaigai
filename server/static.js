@@ -1,4 +1,5 @@
 import { open, realpath } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
@@ -76,30 +77,68 @@ async function readMetadata(root, name) {
   }
 }
 
+// Only reuse a digest for the same open file and version of its metadata.
+// Drop the old cache on a successful scan, including chunks no longer in use.
+let verified = new Map()
+async function matches(handle, name, expected, next) {
+  const stat = await handle.stat({ bigint: true })
+  if (stat.size !== BigInt(expected.size)) return false
+  const key = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, expected.sha256].join(':')
+  const prior = verified.get(name)
+  if (prior?.key === key && performance.now() - prior.at < 60000) {
+    next.set(name, prior)
+    return true
+  }
+  const hash = createHash('sha256')
+  for await (const data of handle.createReadStream({ autoClose: false })) hash.update(data)
+  if (hash.digest('hex') !== expected.sha256) return false
+  next.set(name, { key, at: performance.now() })
+  return true
+}
+
 async function checkAssets() {
   const root = await realpath(DIST_DIR)
   const html = await readMetadata(root, 'index.html')
   if (!html) return false
-  // Also support deployments built before the inventory was introduced.
   const inventory = await readMetadata(root, 'build-assets.json')
-  const sizes = inventory === null ? {} : JSON.parse(inventory)
-  if (!sizes || typeof sizes !== 'object' || Array.isArray(sizes)) return false
-  const files = new Map(Object.entries(sizes))
-  if (files.size > 512 || [...files.values()].some(size => !Number.isSafeInteger(size) || size <= 0)) return false
+  const manifest = inventory === null ? {} : JSON.parse(inventory)
+  const modern = manifest?.version === 2
+  // A new build must not fall back to the legacy checks if its inventory disappears.
+  if (html.includes('name="kuo-build"') && !modern) return false
+  const entries = modern ? manifest.files : manifest
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return false
+  const files = new Map(Object.entries(entries))
+  if (files.size > 512 || (modern && !files.has('index.html'))) return false
+  for (const [name, entry] of files) {
+    const size = modern ? entry?.size : entry
+    if (!Number.isSafeInteger(size) || size <= 0) return false
+    if (modern) {
+      if (typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(entry.sha256)) return false
+      if (HASHED.test(name) && !files.has(name + '.gz')) return false
+    }
+  }
   let hasEntry = false
   for (const match of html.matchAll(/<(script|link)\b[^>]*?\b(?:src|href)=["']([^"'?#]+)[^"']*["'][^>]*>/gi)) {
     const name = match[2].replace(/^\//, '')
     if (!/\.(?:js|mjs|css)$/i.test(name)) continue
     if (match[1].toLowerCase() === 'script' && /\.m?js$/i.test(name)) hasEntry = true
+    if (modern && !files.has(name)) return false
     if (!files.has(name)) files.set(name, null)
   }
   if (!hasEntry) return false
-  for (const [name, size] of files) {
+  const next = new Map()
+  for (const [name, entry] of files) {
     const asset = await openAsset(root, name)
     if (!asset) return false
-    await asset.handle.close()
-    if (!asset.stat.size || (size !== null && asset.stat.size !== size)) return false
+    try {
+      if (modern) {
+        if (!await matches(asset.handle, name, entry, next)) return false
+      } else if (!asset.stat.size || (entry !== null && asset.stat.size !== entry)) return false
+    } finally {
+      await asset.handle.close()
+    }
   }
+  verified = next
   return true
 }
 

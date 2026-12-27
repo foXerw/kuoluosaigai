@@ -142,18 +142,21 @@ function cloneDevice(d) {
  */
 export function createDeviceStore({
   file,
-  writeFileImpl = (tmp, text) => fs.writeFileSync(tmp, text), // 测试注入：模拟写失败
+  writeFileImpl = (tmp, text) => fs.writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' }), // 测试注入：模拟写失败
 }) {
   let doc = readDoc(file)
 
-  function persist() {
+  // Publish a new snapshot before exposing it to live sessions. Every
+  // mutation, including pairing and removing a session, follows this rule.
+  function persist(next) {
     const dir = path.dirname(file)
     fs.mkdirSync(dir, { recursive: true })
-    const tmp = file + '.tmp'
+    const tmp = file + '.' + crypto.randomUUID() + '.tmp'
     let moved = false
     try {
-      writeFileImpl(tmp, JSON.stringify(doc, null, 2) + '\n')
+      writeFileImpl(tmp, JSON.stringify(next, null, 2) + '\n')
       fs.renameSync(tmp, file)
+      doc = next
       moved = true
     } finally {
       if (!moved) {
@@ -197,40 +200,28 @@ export function createDeviceStore({
     },
     /**
      * 原子轮换：删旧设备、加新设备、追加旧令牌墓碑，**一次 persist**。
-     * 写失败时内存回滚到调用前，调用方不会留下幽灵 newId/丢失 oldId。
+     * 写成功后才更新内存，调用方不会留下幽灵 newId/丢失 oldId。
      */
     rotate(oldId, newId, device, revokeHash = null) {
-      const hadOld = Object.prototype.hasOwnProperty.call(doc.devices, oldId)
-      const hadNew = Object.prototype.hasOwnProperty.call(doc.devices, newId)
-      const prevOld = doc.devices[oldId]
-      const prevNew = doc.devices[newId]
-      const prevRevoked = doc.revokedTokens
       const next = sanitizeDevice(newId, device)
-      delete doc.devices[oldId]
-      doc.devices[newId] = next
-      if (revokeHash) doc.revokedTokens = cleanRevoked([...doc.revokedTokens, revokeHash])
-      try {
-        persist()
-      } catch (e) {
-        if (hadOld) doc.devices[oldId] = prevOld
-        else delete doc.devices[oldId]
-        if (hadNew) doc.devices[newId] = prevNew
-        else delete doc.devices[newId]
-        doc.revokedTokens = prevRevoked
-        throw e
-      }
+      const devices = { ...doc.devices }
+      delete devices[oldId]
+      devices[newId] = next
+      const revokedTokens = revokeHash ? cleanRevoked([...doc.revokedTokens, revokeHash]) : doc.revokedTokens
+      persist({ ...doc, devices, revokedTokens })
       return cloneDevice(doc.devices[newId])
     },
     upsert(deviceId, device) {
       if (typeof deviceId !== 'string' || !deviceId) throw new TypeError('devices: invalid deviceId')
-      doc.devices[deviceId] = sanitizeDevice(deviceId, device)
-      persist()
+      const next = sanitizeDevice(deviceId, device)
+      persist({ ...doc, devices: { ...doc.devices, [deviceId]: next } })
       return cloneDevice(doc.devices[deviceId])
     },
     remove(deviceId) {
       if (!doc.devices[deviceId]) return false
-      delete doc.devices[deviceId]
-      persist()
+      const devices = { ...doc.devices }
+      delete devices[deviceId]
+      persist({ ...doc, devices })
       return true
     },
   }

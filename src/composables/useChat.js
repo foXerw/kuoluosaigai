@@ -1,5 +1,5 @@
 import { ref, computed, onBeforeUnmount } from 'vue'
-import { mergeHistory, collectHistoryResponse, HISTORY_RES_MAX } from 'kuoluosaigai-bot-core'
+import { mergeHistory, collectHistoryResponse, historyReply } from 'kuoluosaigai-bot-core'
 import { createRoomCache } from '../chat/roomCache'
 import { loadRooms, addRoom, removeRoom as removeStoredRoom } from '../chat/roomList'
 
@@ -116,17 +116,24 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
     roomError.value = ''
     joinNotice.value = ''
     pendingRoomAction = frame.type
+    watchSocket(socket, '入房确认超时，正在重新连接')
+    return true
+  }
+
+  // Handshake and join have distinct deadlines. Retire the socket first
+  // so even synchronous close events cannot schedule a second retry.
+  function watchSocket(socket, message) {
+    clearTimeout(roomTimer)
     roomTimer = setTimeout(() => {
       if (ws !== socket) return
       ws = null
       resetMembership()
       clearCounts()
       status.value = 'closed'
-      error.value = '入房确认超时，正在重新连接'
+      error.value = message
       try { socket.close() } catch { /* stale socket events are ignored */ }
       scheduleRetry()
     }, ROOM_ACK_MS)
-    return true
   }
 
   function scheduleRetry() {
@@ -232,12 +239,8 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
     if (frame.roomId !== currentRoom.value) return
     const msgs = cache.get(frame.roomId)
     if (!msgs.length) return // 没有就不回（spec §5.2.3）
-    sendFrame({
-      type: 'history-res',
-      roomId: frame.roomId,
-      to,
-      messages: msgs.slice(-HISTORY_RES_MAX),
-    })
+    const reply = historyReply(frame.roomId, to, msgs)
+    if (reply) sendFrame(reply)
   }
 
   function handleHistoryRes(frame) {
@@ -344,17 +347,28 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
     const fullUrl = stored ? `${url}${url.includes('?') ? '&' : '?'}nick=${encodeURIComponent(stored)}` : url
     // 关键诊断：确认连的是 ws(s)://<真实主机> 还是 ws://localhost（后者说明 .env.local 被误打进生产包）
     console.info('[ws] connecting', fullUrl)
-    ws = new WebSocket(fullUrl)
+    try {
+      ws = new WebSocket(fullUrl)
+    } catch {
+      ws = null
+      status.value = 'closed'
+      error.value = '无法建立连接'
+      scheduleRetry()
+      return
+    }
+    watchSocket(ws, '连接超时')
     // socket 同一性守卫（与 bot connection 同款）：旧 socket 的 open/close/message
     // 可能在新连接建立后迟到。凡 ws !== sock 一律早退——不清引用、不翻状态、不排重连。
     const sock = ws
     ws.onopen = () => {
       if (ws !== sock) return
+      clearTimeout(roomTimer)
+      roomTimer = null
       if (!currentRoom.value && !landingRoom) retries = 0
       status.value = 'open'
       // 重连优先回断开前所在房；从未入过房则回落地房（Review Focus #5）
       const target = currentRoom.value || landingRoom
-      if (target) join(target)
+      if (target && !join(target)) watchSocket(sock, '入房请求超时，正在重新连接')
     }
     ws.onmessage = (ev) => {
       if (ws !== sock) return
@@ -364,7 +378,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
       } catch {
         return
       }
-      handleFrame(frame)
+      if (frame && typeof frame.type === 'string') handleFrame(frame)
     }
     ws.onclose = (ev) => {
       if (ws !== sock) return

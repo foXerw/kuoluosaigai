@@ -41,7 +41,7 @@ import { buildSystemPrompt, buildMessages, buildTranscriptMessages, clampText } 
 import { planReply, sampleTargetLength, HUMANIZE_DEFAULTS } from './humanize.js'
 import { chatCompletion, LlmError } from './llm.js'
 import { createBotConnection } from './connection.js'
-import { mergeHistory, collectHistoryResponse, HISTORY_RES_MAX } from './historyMerge.js'
+import { mergeHistory, collectHistoryResponse, historyReply, HISTORY_RES_MAX } from './historyMerge.js'
 
 const HISTORY_WINDOW_MS = 2000 // 与 useChat 同值：history-res 收集窗口
 const JOIN_RETRY_MS = 1000 // B5：join-error 重试间隔
@@ -142,6 +142,32 @@ export function createBotRunner({
   let rateStreak = 0
   let joinErrors = 0
   let joinRetryTimer = null
+  let joined = false
+  let admissionTimer = null
+
+  function clearAdmission() {
+    clearTimeout(admissionTimer)
+    admissionTimer = null
+  }
+
+  // An open transport is not a usable room. When the upgrade or join
+  // stalls, retire this socket so late replies cannot activate it.
+  function awaitAdmission() {
+    clearAdmission()
+    admissionTimer = setTimeout(() => {
+      if (!started || joined) return
+      if (joinErrors >= JOIN_RETRY_MAX) {
+        onEvent?.('warn', { reason: 'JOIN TIMEOUT' })
+        stop('JOIN TIMEOUT', true)
+        return
+      }
+      joinErrors++
+      const room = connection.currentRoomId
+      connection.close()
+      connection.connect(room)
+    }, 10000)
+  }
+
   let histWindow = null
 
   let speaking = false
@@ -163,8 +189,8 @@ export function createBotRunner({
 
   function effectiveStatus() {
     if (!started) return fatal ? 'error' : 'stopped'
-    if (cooling) return 'cooling'
-    return transport === 'open' ? 'open' : 'connecting'
+    if (!joined || transport !== 'open') return 'connecting'
+    return cooling ? 'cooling' : 'open'
   }
 
   function pushStatus() {
@@ -214,16 +240,13 @@ export function createBotRunner({
     if (frame.roomId !== connection.currentRoomId) return
     const msgs = buffer.all()
     if (!msgs.length) return
-    connection.send({
-      type: 'history-res',
-      roomId: frame.roomId,
-      to,
-      messages: msgs.slice(-HISTORY_RES_MAX),
-    })
+    const reply = historyReply(frame.roomId, to, msgs)
+    if (reply) connection.send(reply)
   }
 
   function handleJoinError(frame) {
-    const text = frame.reason === 'full' ? 'ROOM FULL' : 'NO SUCH ROOM'
+    clearAdmission()
+    const text = frame.reason === 'rate' ? 'SLOW DOWN' : frame.reason === 'full' ? 'ROOM FULL' : 'NO SUCH ROOM'
     if (joinErrors >= JOIN_RETRY_MAX) {
       onEvent?.('warn', { reason: text }) // Q7：重试耗尽降级停用，报因先于 stopped
       stop(text, true)
@@ -233,7 +256,8 @@ export function createBotRunner({
     clearJoinRetry()
     joinRetryTimer = setTimeout(() => {
       joinRetryTimer = null
-      if (!started || !connection) return
+      if (!started || !connection || transport !== 'open') return
+      awaitAdmission()
       connection.send({ type: 'join', bot: true, roomId: connection.currentRoomId })
     }, JOIN_RETRY_MS)
   }
@@ -444,7 +468,8 @@ export function createBotRunner({
   }
 
   function handleFrame(frame) {
-    if (!started || !frame || typeof frame.type !== 'string') return
+    if (!started || !frame || typeof frame.type !== 'string' || transport !== 'open') return
+    if (!joined && !['assign', 'joined', 'join-error', 'rate'].includes(frame.type)) return
     switch (frame.type) {
       case 'assign':
         if (typeof frame.nick === 'string' && frame.nick) {
@@ -454,6 +479,9 @@ export function createBotRunner({
         }
         return
       case 'joined':
+        if (frame.roomId !== connection.currentRoomId) return
+        clearAdmission()
+        joined = true
         selfId = frame.selfId
         joinErrors = 0
         clearJoinRetry()
@@ -468,12 +496,13 @@ export function createBotRunner({
         }
         return
       case 'join-error':
-        handleJoinError(frame)
+        if (!joined && frame.roomId === connection.currentRoomId) handleJoinError(frame)
         return
       case 'message':
         handleMessage(frame)
         return
       case 'rate':
+        if (!joined) return handleJoinError({ reason: 'rate' })
         rhythm.penalize() // B4：翻倍或掷全新冷却
         rateStreak += 1
         if (rateStreak >= RATE_STOP_AT) {
@@ -500,6 +529,17 @@ export function createBotRunner({
   function handleStatus(next) {
     transport = next
     if (!started) return
+    if (next === 'closed') {
+      joined = false
+      selfId = null
+      roomEpoch++
+      pendingJob = null
+      clearAdmission()
+      clearJoinRetry()
+      closeHistoryWindow()
+    } else {
+      awaitAdmission()
+    }
     pushStatus()
   }
 
@@ -546,6 +586,8 @@ export function createBotRunner({
     if (!started) return
     started = false
     fatal = isFatal
+    joined = false
+    clearAdmission()
     roomEpoch += 1 // 在途 runJob 回来即作废
     pendingJob = null
     clearJoinRetry()
@@ -561,6 +603,11 @@ export function createBotRunner({
     if (!started || !connection) return
     if (typeof roomId !== 'string' || roomId === '') return
     roomEpoch += 1 // B7：在途响应即刻作废
+    joined = false
+    joinErrors = 0
+    clearJoinRetry()
+    if (transport === 'open') awaitAdmission()
+    pushStatus()
     pendingJob = null
     closeHistoryWindow()
     buffer.clear() // 换房换上下文
@@ -581,7 +628,7 @@ export function createBotRunner({
    */
   function idleEligible() {
     if (!started || !rhythm) return false
-    return transport === 'open' && rhythm.canInitiateIdle()
+    return joined && transport === 'open' && rhythm.canInitiateIdle()
   }
 
   /**
@@ -601,7 +648,7 @@ export function createBotRunner({
    */
   function pokeIdle(opts = {}) {
     if (!started || !rhythm || !connection) return
-    if (transport !== 'open') return // 连接未开：不发请求白烧 token（preRolled 同样保留此门禁）
+    if (!joined || transport !== 'open') return // 连接未开：不发请求白烧 token（preRolled 同样保留此门禁）
     // Q9/§12 刹车：闲置发起属「非点名主动开口」，静默窗内直接静默——放在掷骰之前，
     // 不消耗 rng、不动 rhythm 状态。deck 的 onGlobalTick 已有同名前置判定，此处兜底
     // 直调 pokeIdle 的路径（含 preRolled：tick 与 poke 之间恰好跨入窗内时宁默不烧）。

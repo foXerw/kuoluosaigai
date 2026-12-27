@@ -191,6 +191,8 @@ try {
     historyStorm: {
       joinedMs: +joinedMs.toFixed(1),
       avgResponsesPerJoiner: +avgResponses.toFixed(2),
+      withoutHistory: perJoiner.filter(row => row.responses === 0).length,
+      minResponses: Math.min(...perJoiner.map(row => row.responses)),
       totalBytes,
       perJoiner,
     },

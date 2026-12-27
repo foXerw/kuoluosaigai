@@ -85,6 +85,27 @@ describe('createDeviceStore', () => {
     expect(b.list()).toEqual([])
   })
 
+  it('does not expose or later persist failed pairings, edits or deletions', () => {
+    const d = device()
+    createDeviceStore({ file }).upsert(d.deviceId, d)
+    let fail = true
+    const store = createDeviceStore({ file, writeFileImpl(tmp, data) {
+      fs.writeFileSync(tmp, data)
+      if (fail) throw new Error('EIO')
+    } })
+    expect(() => store.upsert('failed', d)).toThrow('EIO')
+    expect(() => store.upsert(d.deviceId, { ...d, sessions: {} })).toThrow('EIO')
+    expect(store.get(d.deviceId)).toEqual(d)
+    expect(() => store.remove(d.deviceId)).toThrow('EIO')
+    expect(store.list()).toEqual([d])
+    expect(fs.readdirSync(tmpDir)).toEqual(['devices.json'])
+    fail = false
+    store.upsert('other', d)
+    const reopened = createDeviceStore({ file })
+    expect(reopened.get('failed')).toBe(null)
+    expect(reopened.get(d.deviceId)).toEqual(d)
+  })
+
   it('remove 持久化删除', () => {
     const store = createDeviceStore({ file })
     const d = device()

@@ -33,7 +33,9 @@
           <span v-else class="chat__sys">{{ sysText(m) }}</span>
         </div>
       </div>
-      <button v-if="!atBottom" class="chat__latest" @click="scrollToBottom">↓ 回到最新</button>
+      <button v-if="!atBottom" class="chat__latest" @click="scrollToBottom">
+        ↓ 回到最新<span v-if="unreadBelow"> · {{ unreadBelow > 99 ? '99+' : unreadBelow }} 条新消息</span>
+      </button>
       <p v-if="status !== 'open' && error" class="chat__err">{{ error.startsWith('入房') ? error : `连接失败（${error}），正在重试` }}</p>
       <div v-if="roomError" class="chat__delivery" role="alert">
         <span>{{ roomError === 'ROOM FULL' ? '房间已满' : roomError === 'NO SUCH ROOM' ? '房间不存在' : '暂时无法入房' }} · {{ roomError }}</span>
@@ -59,17 +61,26 @@
           {{ draft ? '切换草稿' : '找回草稿' }} ({{ editor.recovery.length }})
         </button>
       </div>
-      <form class="chat__input" @submit.prevent="onSubmit">
+      <form class="chat__input" @submit.prevent="!composing && onSubmit()">
         <span class="chat__prompt">&gt;</span>
         <input
           v-model="draft"
           aria-label="聊天消息"
+          enterkeyhint="send"
+          @compositionstart="composing = true"
+          @compositionend="composing = false"
+          @blur="composing = false"
           class="chat__field"
           :disabled="!canSend"
           :placeholder="canSend ? '输入消息，回车发送' : statusLabel"
           :aria-invalid="length > limit"
         />
         <span class="chat__counter" :class="{ over: length > limit }">{{ length }}/{{ limit }}</span>
+        <button
+          class="chat__send" type="submit"
+          :disabled="!canSend || composing || editor.sending || !length || length > limit"
+          @mousedown.prevent
+        >发送</button>
       </form>
     </template>
 
@@ -138,6 +149,8 @@ export default {
     // Opt in for this view only. Never put a room code, nick or message
     // content on a lock screen. The title also works without OS permission.
     const alerts = ref(false)
+    const unreadBelow = ref(0)
+    const composing = ref(false)
     const title = document.title
     let unread = 0
     let notification
@@ -155,6 +168,7 @@ export default {
       }
     }
     function onMessage() {
+      if (!atBottom.value) unreadBelow.value++
       if (!alerts.value || !document.hidden) return
       document.title = `(${++unread}) ${title}`
       if (unread === 1 && window.Notification?.permission === 'granted') {
@@ -219,7 +233,7 @@ export default {
 
     // Esc 优先级（单一处理器，有序）：规则 → 抽屉 → 关闭聊天
     function onKey(e) {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || e.isComposing || composing.value) return
       if (rulesOpen.value) {
         rulesOpen.value = false
         return
@@ -283,8 +297,10 @@ export default {
     function onScroll() {
       const el = listEl.value
       if (el) atBottom.value = el.scrollHeight - el.clientHeight - el.scrollTop < 24
+      if (atBottom.value) unreadBelow.value = 0
     }
     function scrollToBottom() {
+      unreadBelow.value = 0
       atBottom.value = true
       if (listEl.value) listEl.value.scrollTop = listEl.value.scrollHeight
     }
@@ -329,6 +345,7 @@ export default {
       joinNotice: chat.joinNotice,
       cache: chat.cache, // 集成测试校验用（removeRoom 后 cache.get 为空）；模板不消费
       ...composer,
+      unreadBelow, composing,
       alone,
       activeChannel,
       listEl,
@@ -348,7 +365,9 @@ export default {
       toggleRules,
       join: chat.join,
       create: chat.create,
-      removeRoom: chat.removeRoom,
+      removeRoom(id) {
+        if (!composer.draftRooms.value.includes(id)) chat.removeRoom(id)
+      },
     }
   },
 }
@@ -478,6 +497,22 @@ export default {
 .chat__privacy { color: #a1b3a8; margin: 0; padding: 6px 16px; }
 .chat__delivery, .chat__counter.over { color: #ffac80; }
 .chat__counter { opacity: .8; }
+.chat__send {
+  flex-shrink: 0;
+  font: inherit;
+  font-size: 13px;
+  color: var(--app-color, #39ff14);
+  background: transparent;
+  border: 1px solid currentColor;
+  min-height: 36px;
+  padding: 0 12px;
+  cursor: pointer;
+}
+.chat__send:enabled:is(:hover, :focus-visible) {
+  background: var(--app-color, #39ff14);
+  color: #061006;
+}
+.chat__send:disabled { opacity: .45; cursor: default; }
 .chat__field:focus-visible { outline: 1px solid currentColor; }
 .chat__prompt {
   opacity: 0.6;
@@ -509,6 +544,9 @@ export default {
   .chat__chan { flex: 1; white-space: nowrap; }
   .chat__meta { order: 1; width: 100%; margin: 0; font-size: 11px; }
   .chat__field { font-size: 16px; }
+  .chat__input { padding: 8px; gap: 6px; }
+  .chat__send, .chat__field { min-height: 44px; }
+  .chat__counter { white-space: nowrap; }
 }
 @media (max-width: 370px) {
   .chat__top { gap: 6px; padding-inline: 8px; letter-spacing: 0; }

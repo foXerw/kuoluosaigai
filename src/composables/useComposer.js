@@ -17,7 +17,7 @@ export function useComposer(chat) {
       if (!state.draft && !state.sending && !state.recovery.length) rooms.delete(key)
     }
     if (!rooms.has(id)) {
-      rooms.set(id, reactive({ draft: '', sending: false, recovery: [], error: '', retry: null }))
+      rooms.set(id, reactive({ draft: '', sending: false, recovery: [], error: '', errorId: null, retry: null }))
     }
     editor.value = rooms.get(id)
   }, { immediate: true, flush: 'sync' })
@@ -25,20 +25,44 @@ export function useComposer(chat) {
   const draft = computed({
     get: () => editor.value.draft,
     set(value) {
+      // Once edited this is a new draft, even if the user later types the
+      // original text again. An old receipt must never erase that edit.
+      if (value !== editor.value.draft) editor.value.retry = null
       editor.value.draft = value
       editor.value.error = ''
     },
   })
   const length = computed(() => Array.from(draft.value.trim()).length)
 
+  // A timeout returns the text to the editor or recovery queue. A late
+  // receipt still belongs to that exact request, possibly in another room.
+  function confirmRecovered(id) {
+    for (const state of rooms.values()) {
+      if (state.retry?.id === id) {
+        if (state.draft === state.retry.text) state.draft = ''
+        state.retry = null
+      }
+      const index = state.recovery.findIndex(entry => entry.id === id)
+      if (index !== -1) state.recovery.splice(index, 1)
+      if (state.errorId === id) {
+        state.error = ''
+        state.errorId = null
+      }
+    }
+  }
+
   function settle({ requestId: id, type, msg }) {
     const item = inflight.get(id)
-    if (!item) return
+    if (!item) {
+      if (id && type === 'sent') confirmRecovered(id)
+      return
+    }
     const { state, text, timer } = item
     clearTimeout(timer)
     inflight.delete(id)
     state.sending = false
     if (type === 'sent') return
+    state.errorId = id
     state.error = type === 'rate' ? '发送太快，请稍后重试' :
       msg === 'too long' ? '消息超过 280 字' : '未确认送达，请检查后重试'
     if (!state.draft) {

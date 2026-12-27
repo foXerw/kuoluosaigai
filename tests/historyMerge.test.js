@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { mergeHistory, collectHistoryResponse } from 'kuoluosaigai-bot-core'
+import { mergeHistory, collectHistoryResponse, historyReply } from 'kuoluosaigai-bot-core'
 
 // 消息帧形状（Task 2/3 合同）：{ id, ts, roomId, nick, badge, text }
 function msg(id, ts, extra = {}) {
@@ -194,4 +194,16 @@ describe('P0 搬包：跨侧可达性（Review Focus 5）', () => {
   it('src/chat/historyMerge.js 已不存在（杜绝两份实现漂移，spec A8）', () => {
     expect(fs.existsSync(path.resolve(process.cwd(), 'src/chat/historyMerge.js'))).toBe(false)
   })
+})
+
+it('fits multibyte and escaped history in one WebSocket frame, newest rows first in priority', () => {
+  const rows = Array.from({ length: 220 }, (_, i) => msg('id' + i, i, { text: String.fromCharCode(1).repeat(280) }))
+  const size = f => new TextEncoder().encode(JSON.stringify(f)).byteLength
+  const reply = historyReply('room-a', 4, rows)
+  expect(size(reply)).toBeLessThanOrEqual(256 * 1024)
+  expect(reply.messages.length).toBeGreaterThan(100)
+  expect(reply.messages).toEqual(rows.slice(-reply.messages.length))
+  expect(size({ ...reply, messages: rows.slice(-reply.messages.length - 1) })).toBeGreaterThan(256 * 1024)
+  expect(historyReply('room-a', 4, rows.map(m => ({ ...m, text: '好'.repeat(280) }))).messages).toHaveLength(200)
+  expect(historyReply('room-a', 4, [])).toBeNull()
 })

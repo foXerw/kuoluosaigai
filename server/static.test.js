@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import http from 'node:http'
+import { createHash } from 'node:crypto'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -92,6 +93,41 @@ describe('static serving', () => {
       expect((await get('/readyz')).status).toBe(503)
     } finally {
       fs.unlinkSync(file)
+    }
+  })
+
+  it('checks the bytes of raw, compressed and lazy assets even after a successful probe', async () => {
+    const file = path.join(dir, 'build-assets.json')
+    const index = path.join(dir, 'index.html')
+    const original = fs.readFileSync(index)
+    const extra = ['app.12345678.css.gz', 'lazy.abcdef12.js', 'lazy.abcdef12.js.gz']
+    try {
+      fs.appendFileSync(index, '<meta name="kuo-build" content="2">')
+      expect((await get('/readyz')).status).toBe(503)
+      for (const name of extra) fs.writeFileSync(path.join(dir, name), name)
+      const files = {}
+      for (const name of ['index.html', 'app.aabbccdd.js', 'app.aabbccdd.js.gz', 'app.12345678.css', ...extra]) {
+        const data = fs.readFileSync(path.join(dir, name))
+        files[name] = { size: data.length, sha256: createHash('sha256').update(data).digest('hex') }
+      }
+      fs.writeFileSync(file, JSON.stringify({ version: 2, files }))
+      expect((await get('/readyz')).status).toBe(204)
+      for (const name of Object.keys(files)) {
+        const target = path.join(dir, name)
+        const data = fs.readFileSync(target)
+        const changed = Buffer.from(data)
+        changed[0] ^= 1
+        fs.writeFileSync(target, changed)
+        expect((await get('/readyz')).status, name).toBe(503)
+        fs.writeFileSync(target, data)
+        expect((await get('/readyz')).status, name).toBe(204)
+      }
+      delete files['app.aabbccdd.js']
+      fs.writeFileSync(file, JSON.stringify({ version: 2, files }))
+      expect((await get('/readyz')).status).toBe(503)
+    } finally {
+      fs.writeFileSync(index, original)
+      for (const name of [...extra, 'build-assets.json']) fs.rmSync(path.join(dir, name), { force: true })
     }
   })
 

@@ -21,33 +21,65 @@ export function genRoomId(rng = null) {
 }
 
 // append-only 房间注册表：文件每行一个 ID，是全部历史房间的唯一落盘账本。
-// 同步 IO 足够：仅在建房时写一行。
+// 已知 ID 走内存。建房或查询未知 ID 时增量读取，建房只追加一行。
 export function createRegistry(file, { seed = PUBLIC_ROOM_IDS } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const ids = new Set()
-  if (fs.existsSync(file)) {
-    // 按 \n 切行、trim 后非空即入 Set（兼容 \r\n 与尾部空行）
-    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-      const id = line.trim()
-      if (id) ids.add(id)
+  let offset = 0
+  let needsSeparator = false
+  // Both slots may be alive during a rollout. On misses, consume only the
+  // newly appended bytes. Never advance past a concurrent writer's record.
+  function refresh(writing = false) {
+    const stat = fs.statSync(file, { throwIfNoEntry: false })
+    if (!stat || stat.size < offset) {
+      if (writing && offset) throw new Error('Room ledger missing or truncated')
+      return
+    }
+    if (offset === stat.size) return
+    const fd = fs.openSync(file, 'r')
+    try {
+      const tail = Buffer.alloc(stat.size - offset)
+      let read = 0
+      while (read < tail.length) {
+        const bytes = fs.readSync(fd, tail, read, tail.length - read, offset + read)
+        if (!bytes) throw new Error('Short read on room ledger')
+        read += bytes
+      }
+      for (const line of tail.toString().split('\n')) {
+        const id = line.trim()
+        if (id) ids.add(id)
+      }
+      needsSeparator = tail.at(-1) !== 10
+      offset += read
+    } finally {
+      fs.closeSync(fd)
     }
   }
-  // 种子缺行补写：正常重启应零写入
-  for (const id of seed) {
-    if (!ids.has(id)) {
-      fs.appendFileSync(file, id + '\n')
-      ids.add(id)
-    }
+
+  function append(id) {
+    fs.appendFileSync(file, (needsSeparator ? '\n' : '') + id + '\n')
+    ids.add(id)
+    needsSeparator = false
+    // Keep offset at the end of the last read. The next refresh will
+    // include our line as well as writes from the other slot.
   }
+  refresh()
+  for (const id of seed) if (!ids.has(id)) append(id)
+  refresh()
+
   return {
     has(id) {
+      if (!ids.has(id)) refresh()
       return ids.has(id)
     },
-    // 已存在 → false 不落盘；新 ID → 追加一行并 true
+    known(batch) {
+      if (batch.some(id => !ids.has(id))) refresh()
+      return batch.filter(id => ids.has(id))
+    },
     add(id) {
+      refresh(true)
       if (ids.has(id)) return false
-      fs.appendFileSync(file, id + '\n')
-      ids.add(id)
+      append(id)
       return true
     },
   }

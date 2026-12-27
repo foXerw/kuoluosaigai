@@ -114,7 +114,7 @@ export function createServer(opts = {}) {
   // maxPayload=256KiB（R8）：入站帧字节帽必须容下协议自身合法最坏帧——
   // historyRespMax 200 × MAX_LEN 280 的 CJK history-res 上线 ≈184KB（UTF-8）再含信封；
   // 同时把 ws 默认 100MiB 的杀伤面（单条超大帧强制 ~100MiB 接收缓冲 + JSON.parse）收紧 400 倍。
-  // 后续精化方向：解析后逐帧软弃（先验条数/字节再 JSON.parse），本轮不做。
+  // 浏览器和内置机器人通过 historyReply 额外按 UTF-8 字节限制实际响应帧。
   const wss = new WebSocketServer({ server: httpServer, maxPayload: 256 * 1024 })
   const registry = createRegistry(roomsFile)
   // P3 设备通道：/device 路径专用；与参与者协议完全隔离（不占房、不计在线、不进历史）。
@@ -155,23 +155,31 @@ export function createServer(opts = {}) {
     }
   }
 
-  // 有上限的房内广播：历史请求只需要少数佐证者，避免入房人数 × 响应者数的 O(N²) 风暴。
-  // 选人按 Set 插入顺序取前 N（最早入房者最可能有缓存）；热门房里这会让同一批人
-  // 反复应答，后续若成为瓶颈可换轮转/随机起点。
-  function sendToRoomLimited(roomId, frame, except, limit) {
+  // Count broadcasts, never their contents. A peer who saw the last 200
+  // messages has as much live history to offer as an older member.
+  const broadcasts = new WeakMap()
+  function requestHistory(roomId, from, except) {
     const members = rooms.get(roomId)
     if (!members) return
-    // 0 / Infinity / 非有限数 = 不限制（bench 的 --history-cap 0 语义）；负数钳到 1。
-    const max = limit === 0 || !Number.isFinite(limit)
+    const max = historyReplyCap === 0 || !Number.isFinite(historyReplyCap)
       ? members.size
-      : Math.max(1, Math.floor(limit))
-    const data = JSON.stringify(frame)
-    let sent = 0
+      : Math.max(1, Math.floor(historyReplyCap))
+    const cutoff = now() - RATE_WINDOW
+    const oldest = (broadcasts.get(members) || 0) - historyRespMax
+    const peers = []
     for (const ws of members) {
       if (ws === except || ws.readyState !== ws.OPEN) continue
+      const peer = clients.get(ws)
+      if (!peer || (peer.historyRes.length >= historyResLimit && peer.historyRes[0] > cutoff)) continue
+      peers.push({ ws, peer, since: Math.max(oldest, peer.joinedAfter) })
+    }
+    // Prefer witnesses to the longest recent span. Balance outstanding
+    // requests too: a join burst can arrive before any responses come back.
+    peers.sort((a, b) => a.since - b.since || a.peer.historyAsked - b.peer.historyAsked)
+    const data = JSON.stringify({ type: 'history-req', roomId, from })
+    for (const { ws, peer } of peers.slice(0, max)) {
       ws.send(data)
-      sent += 1
-      if (sent >= max) break
+      peer.historyAsked++
     }
   }
 
@@ -249,6 +257,8 @@ export function createServer(opts = {}) {
     removeFromRoom(ws, info)
     info.roomId = roomId
     members.add(ws)
+    info.joinedAfter = broadcasts.get(members) || 0
+    info.historyAsked = 0
     info.bot = bot
     if (bot) botCounts.set(roomId, (botCounts.get(roomId) || 0) + 1)
     info.switches.push(now()) // 成功入房计入切房窗（unknown/full/幂等重进路径都不走到这里）
@@ -260,10 +270,9 @@ export function createServer(opts = {}) {
 
   function createRoom(ws, info) {
     info.creates.push(now()) // 滑窗内建房计数（判定在 message 处理器的闸门）
-    let roomId = genRoomId()
-    while (registry.has(roomId)) roomId = genRoomId()
+    let roomId
     try {
-      registry.add(roomId) // add 内部先写文件后入 Set：append 抛错时内存不会留下幽灵 ID
+      do { roomId = genRoomId() } while (!registry.add(roomId))
     } catch {
       // 注册表落盘失败（ENOSPC/EACCES/ENOENT…）：回错误帧、不入幻影房、进程照常服务
       send(ws, { type: 'error', msg: 'registry write failed' })
@@ -383,6 +392,8 @@ export function createServer(opts = {}) {
             break
           }
           const id = bootToken + (++msgSeq).toString(36)
+          const members = rooms.get(info.roomId)
+          broadcasts.set(members, (broadcasts.get(members) || 0) + 1)
           sendToRoom(info.roomId, {
             type: 'message',
             id,
@@ -404,12 +415,7 @@ export function createServer(opts = {}) {
         case 'history-req': {
           // 只中继给同房其他人（except=ws 让请求者天然不收）；未入房无中继对象，静默丢弃
           if (!info.roomId) break
-          sendToRoomLimited(
-            info.roomId,
-            { type: 'history-req', roomId: info.roomId, from: info.connId },
-            ws,
-            historyReplyCap
-          )
+          requestHistory(info.roomId, info.connId, ws)
           break
         }
         case 'history-res': {
@@ -433,8 +439,7 @@ export function createServer(opts = {}) {
             : []
           const counts = {}
           const bots = {}
-          for (const id of ids) {
-            if (!registry.has(id)) continue
+          for (const id of registry.known(ids)) {
             const members = rooms.get(id)
             counts[id] = members ? members.size : 0
             if (botCounts.has(id)) bots[id] = botCounts.get(id)

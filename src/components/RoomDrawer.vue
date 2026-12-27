@@ -42,7 +42,12 @@
             {{ copiedId === id ? 'COPIED' : '⧉' }}
           </button>
           <button type="button" class="drawer__share" :aria-label="'邀请加入 ' + id" @click.stop="share(id)">邀请</button>
-          <button class="drawer__remove"  :aria-label="'移除房间 ' + id" @click.stop="remove(id)">✕</button>
+          <button
+            class="drawer__remove" :aria-label="'移除房间 ' + id"
+            :disabled="draftRooms.includes(id)"
+            :title="draftRooms.includes(id) ? '请先处理该房间的草稿或待确认消息' : '移除房间'"
+            @click.stop="remove(id)"
+          >✕</button>
         </div>
       </section>
 
@@ -115,6 +120,7 @@ export default {
     }
 
     function remove(roomId) {
+      if (props.draftRooms.includes(roomId)) return
       emit('remove', roomId)
     }
 
@@ -294,6 +300,7 @@ button.drawer__row, button.drawer__name {
 button.drawer__name { border: 0; padding: 4px 0; }
 .drawer__privacy { color: #a1b3a8; line-height: 1.6; font-size: 12px; }
 .drawer button:disabled { opacity: .55; cursor: wait; }
+.drawer .drawer__remove:disabled { cursor: not-allowed; }
 .drawer__row:hover {
   background: #0a0e0a;
   border-color: #1f2a1f;

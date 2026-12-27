@@ -84,3 +84,20 @@ describe('createRegistry', () => {
     expect(readLines(file)).toHaveLength(5)
   })
 })
+
+it('observes private rooms created on either side of a rolling deployment without restarting', () => {
+  const file = tmpFile()
+  fs.writeFileSync(file, 'abcdef') // legacy last line without newline
+  const blue = createRegistry(file)
+  const green = createRegistry(file)
+  expect(blue.add('abc123')).toBe(true)
+  expect(green.known(['abc123', 'never1'])).toEqual(['abc123'])
+  expect(green.add('abc123')).toBe(false)
+  expect(green.add('xyz234')).toBe(true)
+  expect(blue.has('xyz234')).toBe(true)
+  expect(readLines(file)).toEqual(['abcdef', ...PUBLIC_ROOM_IDS, 'abc123', 'xyz234'])
+  expect(createRegistry(file).has('abcdef')).toBe(true)
+  fs.truncateSync(file)
+  expect(() => blue.add('third1')).toThrow(/truncated/)
+  expect(blue.has('abc123')).toBe(true)
+})

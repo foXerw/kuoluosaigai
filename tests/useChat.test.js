@@ -78,6 +78,27 @@ async function openChat(c, { room = null, joined = null } = {}) {
 }
 
 describe('useChat', () => {
+  it('replaces a stalled handshake, ignores the old socket and keeps the landing room', async () => {
+    vi.useFakeTimers()
+    const c = mountChat().vm.c
+    c.connect('nebula')
+    const stalled = lastSocket()
+    const late = stalled.onopen
+    stalled.onopen = null
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(stalled.readyState).toBe(3)
+    expect(c.error.value).toContain('连接超时')
+    await vi.advanceTimersByTimeAsync(1001)
+    const active = lastSocket()
+    expect(active).not.toBe(stalled)
+    late()
+    expect(framesOf(active)).toEqual([{ type: 'join', roomId: 'nebula' }])
+    active.emit({ type: 'joined', roomId: 'nebula', online: 1, selfId: 2 })
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(c.canSend.value).toBe(true)
+    expect(MockSocket.instances).toHaveLength(2)
+  })
+
   it('history-res 非数组不崩、超长只保留最新 200 条', async () => {
     vi.useFakeTimers()
     const w = mountChat()
