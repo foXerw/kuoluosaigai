@@ -29,11 +29,27 @@ function storeNick(n) {
   }
 }
 
-export function useChat(url, { badge = '', onReceipt } = {}) {
+export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
   const status = ref('closed')
   const nick = ref(null)
   const error = ref(null) // 最近一次连接失败的简短原因（如 close 1006），供 UI 与控制台提示
+  // Keep the selected room (and its draft) through reconnects. A new socket
+  // has no membership until it receives its own joined acknowledgement.
   const currentRoom = ref(null)
+  const joined = ref(false)
+  const roomError = ref('')
+  const joining = ref(false)
+  const canSend = computed(() => status.value === 'open' && joined.value && !joining.value)
+  function resetMembership() {
+    joined.value = false
+    joining.value = false
+    roomError.value = ''
+    online.value = 0
+    botsHere.value = 0
+    selfId.value = null
+    pendingRoomAction = null
+    closeHistoryWindow()
+  }
   const selfId = ref(null)
   const online = ref(0) // 当前房在线数
   const rooms = ref(loadRooms())
@@ -103,6 +119,8 @@ export function useChat(url, { badge = '', onReceipt } = {}) {
   }
 
   function setNotice(text) {
+    joining.value = false
+    if (!joined.value) roomError.value = text
     joinNotice.value = text
     if (noticeTimer) clearTimeout(noticeTimer)
     noticeTimer = setTimeout(() => {
@@ -138,6 +156,9 @@ export function useChat(url, { badge = '', onReceipt } = {}) {
   }
 
   function handleJoined(frame) {
+    joined.value = true
+    joining.value = false
+    roomError.value = ''
     pendingRoomAction = null
     // 入房成功即清提示：NO SUCH ROOM/ROOM FULL/SLOW DOWN 的假报错不得存活到 joined 之后；
     // 5s 定时器一并取消（定时器同一性）——防止陈旧到期回调把之后的新提示提前清掉
@@ -217,6 +238,7 @@ export function useChat(url, { badge = '', onReceipt } = {}) {
         pendingRoomAction = null
         if (frame.reason === 'unknown') setNotice('NO SUCH ROOM')
         else if (frame.reason === 'full') setNotice('ROOM FULL')
+        else setNotice('JOIN FAILED')
         break
       case 'created':
         // 建房回执：ID 立即落「我的房间」（防 created↔joined 之间断线把 ID 弄丢）；
@@ -239,6 +261,7 @@ export function useChat(url, { badge = '', onReceipt } = {}) {
       case 'message':
         // 仅当前房入缓存（服务器只发同房消息，这里是防御性双保险）
         if (frame.roomId === currentRoom.value) {
+          if (frame.nick !== nick.value) onMessage?.()
           cache.append(frame.roomId, frame) // 帧只读引用入缓存
           cacheRev.value += 1
         }
@@ -299,6 +322,7 @@ export function useChat(url, { badge = '', onReceipt } = {}) {
     }
     ws.onclose = (ev) => {
       if (ws !== sock) return
+      resetMembership()
       status.value = 'closed'
       ws = null
       if (closedByUser) return
@@ -329,17 +353,21 @@ export function useChat(url, { badge = '', onReceipt } = {}) {
   function join(roomId) {
     if (typeof roomId !== 'string' || roomId === '') return
     if (!sendFrame({ type: 'join', roomId })) return
+    joining.value = true
+    roomError.value = ''
     pendingRoomAction = 'join' // 挂起标记：此后第一帧 rate 判为房动作节流
   }
 
   function create() {
     if (!sendFrame({ type: 'create' })) return
+    joining.value = true
+    roomError.value = ''
     pendingRoomAction = 'create'
   }
 
   function send(text, requestId) {
+    if (!canSend.value || !currentRoom.value || pendingRoomAction) return false
     if (requestId) {
-      if (!currentRoom.value || pendingRoomAction) return false
       return sendFrame({ type: 'message', text, badge, requestId, roomId: currentRoom.value })
     }
     return sendFrame({ type: 'message', text, badge })
@@ -363,6 +391,7 @@ export function useChat(url, { badge = '', onReceipt } = {}) {
 
   function disconnect() {
     clearCounts()
+    resetMembership()
     closedByUser = true
     if (retryTimer) {
       clearTimeout(retryTimer)
@@ -398,7 +427,8 @@ export function useChat(url, { badge = '', onReceipt } = {}) {
     rooms,
     counts,
     botCounts, botsHere, clearCounts,
-    joinNotice,
+    joinNotice, joined, roomError, canSend,
+    retryJoin: () => join(currentRoom.value || landingRoom),
     connect, // connect(landingRoomId)：open 后 join 它；重连优先断开前 currentRoom
     disconnect,
     join,

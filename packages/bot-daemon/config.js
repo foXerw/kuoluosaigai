@@ -31,7 +31,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { MAX_BOTS, parseClock, DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE } from 'kuoluosaigai-bot-core'
+import { validBudget, MAX_BOTS, parseClock, DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE } from 'kuoluosaigai-bot-core'
 
 // 再导出：MAX_BOTS 唯一来源是 core，daemon 各处（含测试）从这里取，不得抄字面量。
 export { MAX_BOTS }
@@ -49,7 +49,7 @@ const TOP_KEYS = ['name', 'serverUrl', 'provider', 'limits', 'ownerNick', 'bots'
 const PROVIDER_KEYS = ['baseUrl', 'apiKey', 'model']
 const LIMITS_KEYS = ['globalHourlyMessages', 'quietHours', 'startupQuietMs']
 const QUIET_HOURS_KEYS = ['from', 'to']
-const BOT_KEYS = ['id', 'name', 'persona', 'room', 'chattiness', 'temperature', 'hourlyBudget', 'rawPrompt']
+const BOT_KEYS = ['id', 'name', 'persona', 'room', 'chattiness', 'temperature', 'hourlyBudget', 'rawPrompt', 'budget']
 
 /**
  * loadConfig 的类型化失败。kind 二选一：
@@ -310,6 +310,10 @@ export function validateConfig(raw) {
         }
       }
       const bot = { id: b.id, name: b.name, persona: b.persona, room: b.room, chattiness, temperature }
+      if (b.budget !== undefined) {
+        if (!validBudget(b.budget)) errors.push(at + '.budget: 需提供正数 limit、每百万 input/output 单价和正整数 requests')
+        else bot.budget = { ...b.budget }
+      }
       if (hourlyBudget !== undefined) bot.hourlyBudget = hourlyBudget
       if (rawPrompt !== undefined) bot.rawPrompt = rawPrompt
       bots.push(bot)

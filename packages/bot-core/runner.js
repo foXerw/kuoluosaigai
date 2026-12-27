@@ -1,3 +1,4 @@
+import { validBudget, estimatedCost } from './budget.js'
 // BotRunner（Task 7 / spec §8.3、§9）：单 bot 编排器——把 connection/buffer/rhythm/
 // prompt/llm 串成完整发言管道：入站帧处置 → 决策 → 延迟 → LLM → 发送 → 记账上报。
 // Task 8（store）经 onState/onEvent 消费本模块，不直接触碰内部。
@@ -122,6 +123,19 @@ export function createBotRunner({
   let rev = 0
   let session = { promptTokens: 0, completionTokens: 0, messages: 0 }
   let hourCount = 0
+  let requests = 0
+  const budget = bot.budget
+  let unpriced = false
+  const spent = { promptTokens: 0, completionTokens: 0 }
+  function checkBudget() {
+    if (!budget) return
+    if (!validBudget(budget) || unpriced || requests >= budget.requests ||
+      estimatedCost(budget, spent) >= budget.limit) {
+      stop(unpriced ? '缺少用量，预算保护已暂停调用' : '本次运行的费用或请求额度已用完，请检查预算', true)
+      throw new Error('Budget guard')
+    }
+    requests++
+  }
   let nick = typeof bot.nick === 'string' && bot.nick ? bot.nick : null
   let selfId = null
 
@@ -287,6 +301,10 @@ export function createBotRunner({
       let res
       try {
         res = await chatCompletion({
+          beforeRequest() {
+            if (!started || epoch !== roomEpoch) throw new Error('Cancelled')
+            checkBudget()
+          },
           provider,
           model: bot.model,
           temperature: bot.temperature,
@@ -321,6 +339,12 @@ export function createBotRunner({
           if (isFatal) stop('TOKEN 失效', true)
         }
         return
+      }
+      // Account even if the user switched rooms while the request was in flight.
+      if (budget) {
+        if (res.promptTokens <= 0 || res.completionTokens <= 0) unpriced = true
+        spent.promptTokens += res.promptTokens
+        spent.completionTokens += res.completionTokens
       }
       // B7 双保险其一：在途期间切房/停机 → 响应作废（连打字延迟都不掷）
       if (!started || epoch !== roomEpoch) return

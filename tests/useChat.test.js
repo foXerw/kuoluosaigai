@@ -157,12 +157,16 @@ describe('useChat', () => {
       expect(sessionStorage.getItem('kuoluosaigai:nick')).toBe('ANON-7K2Q')
     })
 
-    it('send posts a message frame with badge only when open', async () => {
+    it('send requires confirmed membership with or without a request ID', async () => {
       const w = mountChat()
       const c = w.vm.c
       c.send('no') // closed -> no socket at all
       expect(MockSocket.instances).toHaveLength(0)
       const s = await openChat(c, { room: 'setsubun' })
+      expect(c.send('wait')).toBe(false)
+      expect(c.send('wait', 'first')).toBe(false)
+      expect(framesOf(s).some(f => f.type === 'message')).toBe(false)
+      s.emit({ type: 'joined', roomId: 'setsubun', online: 1, selfId: 1 })
       c.send('hello')
       const sent = framesOf(s)
       expect(sent[sent.length - 1]).toEqual({ type: 'message', text: 'hello', badge: 'SETSUBUN' })

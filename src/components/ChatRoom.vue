@@ -13,7 +13,8 @@
         @click="toggleRules"
       >[RULES ?]</button>
       <span class="chat__meta" title="在线连接总数，包含机器人和多个标签页">
-        {{ online }} online<span v-if="botsHere"> · {{ botsHere }} BOT</span> · {{ statusLabel }}
+        <template v-if="joined">{{ online }} online<span v-if="botsHere"> · {{ botsHere }} BOT</span> · </template>
+        {{ statusLabel }}
       </span>
       <button class="chat__close" aria-label="关闭聊天室" @click="requestClose">✕</button>
     </div>
@@ -34,8 +35,14 @@
       </div>
       <button v-if="!atBottom" class="chat__latest" @click="scrollToBottom">↓ 回到最新</button>
       <p v-if="status !== 'open' && error" class="chat__err">连接失败（{{ error }}）—— 多半是代理/防火墙拦截了 WebSocket</p>
+      <div v-if="roomError" class="chat__delivery" role="alert">
+        <span>{{ roomError === 'ROOM FULL' ? '房间已满' : roomError === 'NO SUCH ROOM' ? '房间不存在' : '暂时无法入房' }} · {{ roomError }}</span>
+        <button type="button" @click="retryJoin">重新加入</button>
+        <button type="button" @click="toggleDrawer">选择其他房间</button>
+      </div>
       <div v-if="alone" class="chat__alone">
-        <span>频道待机 · 这里只有你</span>
+        <span>{{ botsHere ? '仅你和已标记的 BOT · 找其他频道' : '频道待机 · 这里只有你' }}</span>
+        <span v-if="!messages.length" class="chat__topic">{{ topic }}</span>
         <button v-if="activeChannel" type="button" @click="join(activeChannel.roomId)">
           前往 {{ activeChannel.prefix }} · {{ counts[activeChannel.roomId] }} 个连接<span v-if="botCounts[activeChannel.roomId]"> · {{ botCounts[activeChannel.roomId] }} BOT</span>
         </button>
@@ -55,8 +62,8 @@
           v-model="draft"
           aria-label="聊天消息"
           class="chat__field"
-          :disabled="status !== 'open' || !currentRoom"
-          :placeholder="status === 'open' ? '输入消息，回车发送' : 'offline'"
+          :disabled="!canSend"
+          :placeholder="canSend ? '输入消息，回车发送' : statusLabel"
           :aria-invalid="length > limit"
         />
         <span class="chat__counter" :class="{ over: length > limit }">{{ length }}/{{ limit }}</span>
@@ -72,7 +79,9 @@
       :rooms="rooms"
       :current="currentRoom ?? ''"
       :counts="counts"
-        :bot-counts="botCounts"
+      :bot-counts="botCounts"
+      :alerts="alerts"
+      @toggle-alerts="toggleAlerts"
       :notice="joinNotice"
       @join="join"
       @create="create"
@@ -120,13 +129,42 @@ export default {
   },
   emits: ['close'],
   setup(props, { emit }) {
+    // Opt in for this view only. Never put a room code, nick or message
+    // content on a lock screen. The title also works without OS permission.
+    const alerts = ref(false)
+    const title = document.title
+    let unread = 0
+    let notification
+    function resetAlerts() {
+      if (unread) document.title = title
+      unread = 0
+      notification?.close()
+      notification = null
+    }
+    async function toggleAlerts() {
+      alerts.value = !alerts.value
+      if (!alerts.value) return resetAlerts()
+      if (window.Notification?.permission === 'default') {
+        try { await window.Notification.requestPermission() } catch { /* title only */ }
+      }
+    }
+    function onMessage() {
+      if (!alerts.value || !document.hidden) return
+      document.title = `(${++unread}) ${title}`
+      if (unread === 1 && window.Notification?.permission === 'granted') {
+        try { notification = new window.Notification('KUOLUOSAIGAI · 有新消息', { tag: 'kuo-chat' }) } catch { /* title only */ }
+      }
+    }
+    onBeforeUnmount(resetAlerts)
     const chat = useChat(props.url, {
+      onMessage,
       badge: props.channel?.prefix || '',
       onReceipt: frame => composer.settle(frame),
     })
     const composer = useComposer(chat)
-    const alone = computed(() => chat.status.value === 'open' && !!chat.currentRoom.value &&
-      chat.online.value === 1 && PUBLIC_ROOM_IDS.includes(chat.currentRoom.value))
+    const topic = computed(() => channelByRoomId(chat.currentRoom.value)?.hint)
+    const alone = computed(() => chat.canSend.value && chat.online.value - chat.botsHere.value === 1 &&
+      PUBLIC_ROOM_IDS.includes(chat.currentRoom.value))
     const activeChannel = computed(() => CHANNELS
       .filter(({ roomId }) => roomId !== chat.currentRoom.value &&
         chat.counts.value[roomId] > 0 && chat.counts.value[roomId] < 100)
@@ -152,6 +190,10 @@ export default {
 
     const statusLabel = computed(() => {
       if (!props.url) return 'offline'
+      if (chat.status.value === 'open' && !chat.canSend.value) {
+        if (chat.roomError.value) return '未入房'
+        return chat.currentRoom.value ? '正在回房…' : '正在入房…'
+      }
       return { connecting: 'connecting…', open: 'connected', closed: 'offline' }[chat.status.value] || 'offline'
     })
 
@@ -196,6 +238,7 @@ export default {
     function visibilityChanged() {
       chat.clearCounts()
       visible.value = !document.hidden
+      if (visible.value) resetAlerts()
     }
     document.addEventListener('visibilitychange', visibilityChanged)
     onBeforeUnmount(() => document.removeEventListener('visibilitychange', visibilityChanged))
@@ -240,7 +283,9 @@ export default {
     }
 
     onMounted(() => {
-      chat.connect(props.channel?.roomId) // open 后自动 join 落地房；重连时 useChat 优先回断开前的房间
+      const invite = /^#room=([a-z0-9]{6})$/.exec(window.location.hash)
+      if (invite) window.history.replaceState(null, '', window.location.pathname + window.location.search)
+      chat.connect(invite?.[1] || props.channel?.roomId) // open 后自动 join 落地房；重连时 useChat 优先回断开前的房间
       window.addEventListener('keydown', onKey)
       nextTick(scrollToBottom)
     })
@@ -261,6 +306,7 @@ export default {
 
     return {
       status: chat.status,
+      alerts, toggleAlerts, topic, joined: chat.joined, canSend: chat.canSend, roomError: chat.roomError, retryJoin: chat.retryJoin,
       error: chat.error,
       nick: chat.nick,
       currentRoom: chat.currentRoom,
@@ -419,6 +465,7 @@ export default {
   font: inherit; color: inherit; background: none; cursor: pointer;
   padding: 5px 8px; border: 1px solid currentColor;
 }
+.chat__topic { flex-basis: 100%; opacity: .8; }
 .chat__privacy { color: #a1b3a8; margin: 0; padding: 6px 16px; }
 .chat__delivery, .chat__counter.over { color: #ffac80; }
 .chat__counter { opacity: .8; }

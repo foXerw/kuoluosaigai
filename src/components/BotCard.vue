@@ -31,6 +31,9 @@
         <meter aria-label="每小时发言剩余额度" min="0" :max="hourlyCap" :value="hourLeft" :low="hourlyCap * 0.2" :optimum="hourlyCap"></meter></span>
     </div>
 
+    <p v-if="bot.budget" class="bot-card__hint">
+      估算费用 {{ cost }} / {{ bot.budget.limit }} · 每次启动最多 {{ bot.budget.requests }} 次请求
+    </p>
     <footer class="bot-card__ops">
       <button class="bot-card__start" :disabled="startDisabled" @click="$emit('start')">▶ 启动</button>
       <button class="bot-card__stop" :disabled="stopDisabled" @click="$emit('stop')">■ 停止</button>
@@ -73,7 +76,17 @@
         Temperature {{ draft.temperature }}
         <input v-model.number="draft.temperature" class="bot-card__temp-input" type="range" min="0" max="2" step="0.1" />
       </label>
-      <button class="bot-card__save" type="button" @click="saveEdit">保存</button>
+      <fieldset v-if="showWatch">
+        <label><input type="checkbox" v-model="limitEnabled"> 启用单次运行预算</label>
+        <template v-if="limitEnabled">
+          <label>费用上限 <input type="number" min="0" step="any" v-model.number="pricing.limit"></label>
+          <label>输入单价 / 百万 tokens <input type="number" min="0" step="any" v-model.number="pricing.input"></label>
+          <label>输出单价 / 百万 tokens <input type="number" min="0" step="any" v-model.number="pricing.output"></label>
+          <label>请求次数上限（含重试）<input type="number" min="1" v-model.number="pricing.requests"></label>
+          <small>请用同一币种。估算达到上限后阻止下次调用，末次可能超额。每次启动重新计算。</small>
+        </template>
+      </fieldset>
+      <button :disabled="limitEnabled && !budgetValid" class="bot-card__save"  type="button" @click="saveEdit">保存</button>
     </form>
   </article>
 </template>
@@ -83,7 +96,7 @@
 // store 调用归 BotDeck（props 只有 {bot, providers}，不摸 store）。
 // 观战窗数据 = bot.bufferFrames()（store.getBuffer 的委托糖），rt.rev 是刷新信号；
 // B9：error 文案按 runner 契约永不含 key，卡片也只渲染 provider 的 name，不碰 apiKey。
-import { RHYTHM_DEFAULTS } from 'kuoluosaigai-bot-core'
+import { RHYTHM_DEFAULTS, estimatedCost, validBudget } from 'kuoluosaigai-bot-core'
 
 const RUNNING_STATUSES = ['connecting', 'open', 'cooling'] // 本 tab 在跑（error 不算）
 const STATUS_LABELS = {
@@ -106,12 +119,15 @@ export default {
   data() {
     return {
       expanded: false,
+      limitEnabled: false, pricing: {},
       editing: false,
       roomDraft: '',
       draft: { name: '', persona: '', chattiness: 50, providerId: null, model: '', temperature: 0.7 },
     }
   },
   computed: {
+    budgetValid() { return validBudget(this.pricing) },
+    cost() { return estimatedCost(this.bot.budget, this.bot.rt.session).toFixed(5) },
     running() {
       return RUNNING_STATUSES.includes(this.bot.rt.status)
     },
@@ -131,10 +147,10 @@ export default {
       return this.bot.rt.otherTab || !this.running
     },
     hourlyCap() {
-      return RHYTHM_DEFAULTS.hourlyCap
+      return this.bot.hourlyBudget ?? RHYTHM_DEFAULTS.hourlyCap
     },
     hourLeft() {
-      return Math.max(0, RHYTHM_DEFAULTS.hourlyCap - (this.bot.rt.hourCount || 0))
+      return Math.max(0, this.hourlyCap - (this.bot.rt.hourCount || 0))
     },
     frames() {
       this.bot.rt.rev // rev 变化即重读缓冲（裁定 F3：getBuffer 权威）
@@ -151,6 +167,8 @@ export default {
       this.editing = !this.editing
       if (this.editing) {
         const b = this.bot
+        this.limitEnabled = !!b.budget && this.showWatch
+        this.pricing = { ...(b.budget || { limit: '', input: '', output: '', requests: 50 }) }
         this.draft = {
           name: b.name,
           persona: b.persona,
@@ -169,6 +187,8 @@ export default {
         providerId: this.draft.providerId,
         model: this.draft.model,
         temperature: Number(this.draft.temperature),
+        ...(this.showWatch && (this.limitEnabled || this.bot.budget)
+          ? { budget: this.limitEnabled ? { ...this.pricing } : null } : {}),
       })
       this.editing = false
     },

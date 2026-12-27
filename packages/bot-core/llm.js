@@ -86,6 +86,7 @@ export async function chatCompletion({
   temperature = 0.9,
   timeoutMs = 30000,
   retryDelayMs = 1000,
+  beforeRequest,
   fetchImpl = globalThis.fetch,
   sleep = defaultSleep,
 }) {
@@ -98,6 +99,7 @@ export async function chatCompletion({
   let lastError = null
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) await sleep(retryDelayMs)
+    beforeRequest?.()
     try {
       return await requestOnce({ fetchImpl, url, headers, body, timeoutMs })
     } catch (err) {

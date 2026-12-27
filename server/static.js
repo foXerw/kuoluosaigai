@@ -63,6 +63,17 @@ function fail(res, status, message) {
   res.end(message)
 }
 
+export async function assetsReady() {
+  try {
+    const asset = await openAsset(await realpath(DIST_DIR), 'index.html')
+    if (!asset) return false
+    await asset.handle.close()
+    return asset.stat.size > 0
+  } catch {
+    return false
+  }
+}
+
 export async function serveStatic(req, res) {
   let relative
   try {

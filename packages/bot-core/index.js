@@ -10,3 +10,4 @@ export { parseClock, inQuietWindow, createGate, createHourAccountor } from './sc
 export { mergeHistory, collectHistoryResponse, HISTORY_RES_MAX } from './historyMerge.js'
 export { HEARTBEAT_MS, HOUR_MS } from './timing.js'
 export { createNullLease, createDeck, CONFIG_KEY, SCHEMA_VERSION, MAX_BOTS, PROVIDER_PRESETS, DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE } from './deck.js'
+export { validBudget, estimatedCost } from './budget.js'

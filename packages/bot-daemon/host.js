@@ -148,6 +148,7 @@ function deckBotCfg(bot, model) {
   }
   if (isNonEmptyString(model)) cfg.model = model
   if (bot.rawPrompt !== undefined) cfg.rawPrompt = bot.rawPrompt
+  if (bot.budget) cfg.budget = { ...bot.budget }
   if (bot.hourlyBudget !== undefined) cfg.hourlyBudget = bot.hourlyBudget
   return cfg
 }

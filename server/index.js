@@ -1,5 +1,5 @@
 import http from 'node:http'
-import { serveStatic } from './static.js'
+import { assetsReady, serveStatic } from './static.js'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -104,7 +104,13 @@ export function createServer(opts = {}) {
     switchLimit = 20, // 切房成功节流：每连接 60s 窗内「换房成功的 join」封顶（首次落地计入；幂等重进与失败帧不计）
   } = opts
 
-  const httpServer = http.createServer(serveStatic)
+  let ready = false
+  const httpServer = http.createServer(async (req, res) => {
+    if (req.url.split('?')[0] !== '/readyz') return serveStatic(req, res)
+    const available = await assetsReady() && ready && httpServer.listening
+    res.writeHead(available ? 204 : 503, { 'cache-control': 'no-store' })
+    res.end()
+  })
   // maxPayload=256KiB（R8）：入站帧字节帽必须容下协议自身合法最坏帧——
   // historyRespMax 200 × MAX_LEN 280 的 CJK history-res 上线 ≈184KB（UTF-8）再含信封；
   // 同时把 ws 默认 100MiB 的杀伤面（单条超大帧强制 ~100MiB 接收缓冲 + JSON.parse）收紧 400 倍。
@@ -456,8 +462,9 @@ export function createServer(opts = {}) {
     })
   })
 
+  wss.on('close', () => { ready = false })
   wss.on('error', () => {
-    // swallow server-level socket errors
+    ready = false
   })
 
   // 保活心跳：每 HEARTBEAT_MS 扫描，无 pong 回应的死链被 terminate（触发 close → 清理 clients/rooms）
@@ -466,11 +473,15 @@ export function createServer(opts = {}) {
   return {
     start(port = 0) {
       return new Promise((resolve) => {
-        httpServer.listen(port, () => resolve(httpServer.address().port))
+        httpServer.listen(port, () => {
+          ready = true
+          resolve(httpServer.address().port)
+        })
       })
     },
     close() {
       return new Promise((resolve) => {
+        ready = false
         clearInterval(heartbeat)
         // 参与者与设备连接都在 wss.clients：设备连接不在 clients Map 里，必须单独遍历。
         for (const ws of wss.clients) {

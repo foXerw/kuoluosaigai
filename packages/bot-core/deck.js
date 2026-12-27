@@ -68,7 +68,7 @@ const LIFETIME_PERSIST_MS = 10000 // lifetime 增量持久化节流窗口
 // params.hourlyCap）。缺省=不限配=RHYTHM_DEFAULTS.hourlyCap 30；0=合法语义「点名外一条不发」。
 // ⚠️ R17 陷阱：pick 把「未配」映射成 null——normalizeCfg 因此对未配**不设键**，null 也按
 // 未配处理（Number(null)===0 的 JS 隐式转换会把「缺省 30」错变成「永不发言」）。
-const BOT_CFG_KEYS = ['id', 'name', 'persona', 'chattiness', 'providerId', 'model', 'temperature', 'rawPrompt', 'roomId', 'nick', 'hourlyBudget']
+const BOT_CFG_KEYS = ['id', 'name', 'persona', 'chattiness', 'providerId', 'model', 'temperature', 'rawPrompt', 'roomId', 'nick', 'hourlyBudget', 'budget']
 const PROVIDER_KEYS = ['id', 'name', 'baseUrl', 'apiKey']
 const RT_MERGE_KEYS = ['status', 'error', 'nick', 'roomId', 'hourCount', 'rev']
 
@@ -507,6 +507,7 @@ export function createDeck({
     // R24：hourlyBudget 语义=「配了才存在」。缺失/非有限（含 null——persist 对未配写盘的
     // 形状，见 pick 的 undefined→null；Number(null) 是 0，绝不许走 Number 强转）→
     // **不设键**，与显式 0（「点名外一条不发」）区分开；runner 按 Number.isFinite 分流。
+    if (c.budget != null) cfg.budget = c.budget
     if (Number.isFinite(c.hourlyBudget)) cfg.hourlyBudget = c.hourlyBudget
     return cfg
   }

@@ -126,7 +126,50 @@ describe('ChatRoom', () => {
     s.emit({ type: 'presence', roomId: 'amber', online: 2, bots: 1 })
     await w.vm.$nextTick()
     expect(w.get('.chat__meta').text()).toContain('1 BOT')
+    expect(w.get('.chat__alone').text()).toContain('MAGENTA')
+    expect(w.get('.chat__alone').text()).not.toContain('这里只有你')
+    s.emit({ type: 'presence', roomId: 'amber', online: 3, bots: 1 })
+    await w.vm.$nextTick()
     expect(w.find('.chat__alone').exists()).toBe(false)
+  })
+
+  it('requires a new room acknowledgement after reconnect; full rooms do not consume drafts', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    s.emit({ type: 'joined', roomId: 'setsubun', online: 1 })
+    await w.vm.$nextTick()
+    await w.get('.chat__field').setValue('draft')
+    vi.useFakeTimers()
+    try {
+      s.close()
+      await vi.advanceTimersByTimeAsync(1100)
+      const next = MockSocket.instances[1]
+      expect(w.get('.chat__field').element.disabled).toBe(true)
+      next.emit({ type: 'join-error', reason: 'full', roomId: 'setsubun' })
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(w.get('[role=alert]').text()).toContain('ROOM FULL')
+      expect(w.get('.chat__meta').text()).not.toContain('connected')
+      await w.get('form').trigger('submit')
+      expect(framesOf(next).some(f => f.type === 'message')).toBe(false)
+      await w.get('[role=alert] button').trigger('click')
+      expect(framesOf(next).at(-1)).toEqual({ type: 'join', roomId: 'setsubun' })
+      next.emit({ type: 'joined', roomId: 'setsubun', online: 1 })
+      await w.vm.$nextTick()
+      expect(w.get('.chat__field').element.disabled).toBe(false)
+      expect(w.get('.chat__field').element.value).toBe('draft')
+      expect(w.find('[role=alert]').exists()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('joins a shared room only on entry, then removes the code from the URL', async () => {
+    window.location.hash = 'room=abc123'
+    mountRoom()
+    await flush()
+    expect(framesOf(MockSocket.instances[0])[0]).toEqual({ type: 'join', roomId: 'abc123' })
+    expect(window.location.hash).toBe('')
   })
 
   it('guards Esc and the close button with a draft in another room', async () => {

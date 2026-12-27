@@ -52,6 +52,18 @@ describe('static serving', () => {
     })
   }
 
+  it('readiness cannot be confused with the SPA fallback or a missing front end', async () => {
+    expect(await get('/readyz')).toMatchObject({ status: 204, body: '', cache: 'no-store' })
+    expect((await get('/typo')).status).toBe(200)
+    const index = path.join(dir, 'index.html')
+    fs.renameSync(index, index + '.offline')
+    try {
+      expect((await get('/readyz')).status).toBe(503)
+    } finally {
+      fs.renameSync(index + '.offline', index)
+    }
+  })
+
   it('serves index.html at /', async () => {
     const r = await get('/')
     expect(r.status).toBe(200)

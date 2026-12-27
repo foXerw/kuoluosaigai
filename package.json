@@ -19,6 +19,7 @@
     "bench:server": "node scripts/bench-server.mjs"
   },
   "dependencies": {
+    "qrcode": "^1.5.4",
     "vue": "^3.2.13"
   },
   "devDependencies": {

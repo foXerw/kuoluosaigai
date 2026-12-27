@@ -148,6 +148,24 @@ describe('createBotRunner', () => {
     vi.useRealTimers()
   })
 
+  it('limits actual API attempts including retries and halts once estimated cost reaches budget', async () => {
+    const budget = { requests: 1, limit: 1, input: 2, output: 3 }
+    const ctx = makeRunner({ bot: { budget }, rng: always(0), sleepMode: 'auto', fetchImpl: vi.fn(async () => httpError(503)) })
+    land(ctx).emit(msgFrame())
+    await flush()
+    expect(ctx.fetchImpl).toHaveBeenCalledTimes(1)
+    expect(ctx.patches.at(-1).error).toContain('额度')
+    const paid = makeRunner({ bot: { budget: { ...budget, requests: 10, limit: 0.00001 } }, rng: always(0), sleepMode: 'auto' })
+    const socket = land(paid)
+    socket.emit(msgFrame())
+    await flush()
+    paid.setT(3600001)
+    socket.emit(msgFrame({ text: 'Nova' }))
+    await flush()
+    expect(paid.fetchImpl).toHaveBeenCalledTimes(1)
+    expect(paid.patches.at(-1).error).toContain('额度')
+  })
+
   it('入站 message → buffer.push + activity + decide 命中 → think sleep → fetch → typing sleep → send + usage 进 onState', async () => {
     const ctx = makeRunner({ rng: mkRng([0.5, 0, 0.5, 0.9, 0.5]) }) // streak, prob命中, think=5000, typing=1900, afk不中
     const s = land(ctx)

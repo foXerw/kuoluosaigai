@@ -6,8 +6,8 @@
       <span class="shell__freq">FREQ {{ channel.freq }}</span>
     </header>
     <main class="shell__center">
-      <CenterGate :color="channel.color" @enter="$emit('enter')" />
-      <p class="shell__hint">{{ channel.hint }}</p>
+      <CenterGate :color="channel.color" @enter="invitation = ''; $emit('enter')" />
+      <p class="shell__hint">{{ invitation ? '受邀进入 ' + invitation + ' · 持码可入房' : channel.hint }}</p>
     </main>
     <footer class="shell__status">
       <span class="shell__online">● STANDBY</span>
@@ -34,6 +34,7 @@ export default {
   data() {
     return {
       clock: '',
+      invitation: /^#room=([a-z0-9]{6})$/.exec(window.location.hash)?.[1],
       timer: null,
     }
   },

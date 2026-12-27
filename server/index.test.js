@@ -67,6 +67,25 @@ describe('chat server', () => {
     conn.ws.send(JSON.stringify(frame))
   }
 
+  it('two independent clients exchange a real chat frame and receive a delivery receipt', async () => {
+    await boot()
+    const a = await connect()
+    const b = await connect()
+    await nextFrame(a.received)
+    await nextFrame(b.received)
+    expect((await joinRoom(a, 'amber')).type).toBe('joined')
+    expect((await joinRoom(b, 'amber')).online).toBe(2)
+    await nextFrame(a.received)
+    await nextFrame(a.received)
+    send(a, { type: 'message', roomId: 'amber', text: 'hello', requestId: 'ready' })
+    const message = await nextFrame(b.received)
+    expect(message).toMatchObject({ roomId: 'amber', type: 'message', text: 'hello' })
+    expect((await nextFrame(a.received)).id).toBe(message.id)
+    expect(await nextFrame(a.received)).toEqual({ type: 'sent', requestId: 'ready' })
+    a.ws.close()
+    b.ws.close()
+  })
+
   it('assigns a nick on connect and sends nothing else (no global presence)', async () => {
     await boot()
     const { ws, received } = await connect()

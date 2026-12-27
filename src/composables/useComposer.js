@@ -65,7 +65,7 @@ export function useComposer(chat) {
   function onSubmit() {
     const state = editor.value
     const text = state.draft
-    if (!length.value || length.value > LIMIT || state.sending || !chat.currentRoom.value) return
+    if (!chat.canSend.value || !length.value || length.value > LIMIT || state.sending || !chat.currentRoom.value) return
     const id = (state.retry?.text === text && state.retry.id) || requestId()
     const timer = setTimeout(() => settle({ requestId: id }), 10000)
     inflight.set(id, { state, text, timer })

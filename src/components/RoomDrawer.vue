@@ -6,6 +6,9 @@
     </div>
 
     <div class="drawer__body">
+      <button type="button" class="drawer__action" :aria-pressed="alerts" @click="$emit('toggle-alerts')">
+        后台消息提醒 · {{ alerts ? '开' : '关' }}
+      </button>
       <section class="drawer__section">
         <h3 class="drawer__label">PUBLIC</h3>
         <button type="button"
@@ -37,11 +40,19 @@
           <button class="drawer__copy" :aria-label="'复制房间码 ' + id" :title="id" @click.stop="copyId(id)">
             {{ copiedId === id ? 'COPIED' : '⧉' }}
           </button>
-          <button class="drawer__remove" :aria-label="'移除房间 ' + id" @click.stop="remove(id)">✕</button>
+          <button type="button" class="drawer__share" :aria-label="'邀请加入 ' + id" @click.stop="share(id)">邀请</button>
+          <button class="drawer__remove"  :aria-label="'移除房间 ' + id" @click.stop="remove(id)">✕</button>
         </div>
       </section>
 
-      <p v-if="notice" class="drawer__notice">! {{ notice }}</p>
+      <section v-if="inviteId && privateRooms.includes(inviteId)" ref="invitePanel" class="drawer__invite">
+        <p>邀请加入 {{ inviteId }} · 请仅分享给信任的人</p>
+        <img v-if="qr" :src="qr" alt="房间邀请二维码" width="152" height="152">
+        <input readonly :value="inviteUrl" aria-label="房间邀请链接" @focus="$event.target.select()">
+        <button type="button" class="drawer__action" @click="copyInvite">{{ linkState }}</button>
+        <button type="button" class="drawer__action" @click="inviteId = ''">收起</button>
+      </section>
+      <p v-if="notice"  class="drawer__notice">! {{ notice }}</p>
     </div>
 
     <form class="drawer__foot" @submit.prevent="onSubmit">
@@ -55,7 +66,7 @@
 
 <script>
 import { focusDialog } from '../focusDialog'
-import { ref, computed, onBeforeUnmount } from 'vue'
+import { ref, computed, nextTick, onBeforeUnmount } from 'vue'
 import { PUBLIC_ROOM_IDS, channelByRoomId } from '../theme/channels'
 
 const COPIED_MS = 1000 // ⧉ → COPIED 的回显窗口，兼作防重复点击护栏
@@ -66,11 +77,12 @@ export default {
   props: {
     rooms: { type: Array, default: () => [] }, // string[]：全部房间 id（含公共房）
     current: { type: String, default: '' },
+    alerts: Boolean,
     botCounts: { type: Object, default: () => ({}) },
     counts: { type: Object, default: () => ({}) }, // roomId → 在线数（缺 key 显示 --）
     notice: { type: String, default: '' }, // '' | 'NO SUCH ROOM' | ...
   },
-  emits: ['join', 'create', 'remove', 'close'],
+  emits: ['toggle-alerts', 'join', 'create', 'remove', 'close'],
   setup(props, { emit }) {
     const idDraft = ref('')
     const copiedId = ref('')
@@ -128,6 +140,34 @@ export default {
       }
     }
 
+    const invitePanel = ref(null)
+    const inviteId = ref('')
+    const qr = ref('')
+    const linkState = ref('复制邀请链接')
+    const inviteUrl = computed(() => window.location.origin + window.location.pathname + '#room=' + inviteId.value)
+    async function share(id) {
+      inviteId.value = id
+      linkState.value = '复制邀请链接'
+      qr.value = ''
+      try {
+        // Local-only generation: no room IDs are sent to an external QR service.
+        const { default: QRCode } = await import('qrcode')
+        const image = await QRCode.toDataURL(inviteUrl.value, { width: 304, margin: 4 })
+        if (inviteId.value === id) qr.value = image
+      } catch { /* keep the link available */ }
+      await nextTick()
+      if (inviteId.value === id) invitePanel.value?.scrollIntoView?.({ block: 'nearest' })
+    }
+    async function copyInvite() {
+      const link = inviteUrl.value
+      try {
+        await navigator.clipboard.writeText(link)
+        linkState.value = '已复制'
+      } catch {
+        linkState.value = legacyCopy(link) ? '已复制' : '请手动复制链接'
+      }
+    }
+
     function markCopied(roomId) {
       copiedId.value = roomId
       if (copyTimer) clearTimeout(copyTimer)
@@ -161,6 +201,7 @@ export default {
     })
 
     return {
+      invitePanel, inviteId, qr, inviteUrl, share, copyInvite, linkState,
       idDraft,
       copiedId,
       publicRooms,
@@ -219,6 +260,13 @@ export default {
 .drawer__section {
   margin-bottom: 14px;
 }
+.drawer__share, .drawer__action {
+  cursor: pointer; background: transparent; color: inherit; font: inherit; border: 1px solid currentColor;
+  padding: 4px 6px; font-size: 11px;
+}
+.drawer__action { margin: 6px 8px 14px 0; }
+.drawer__invite { text-align: center; line-height: 1.6; }
+.drawer__invite input { width: 100%; padding: 6px; background: #061006; color: inherit; border: 1px solid #1f2a1f; }
 .drawer__label {
   margin: 0 0 6px;
   font-size: 10px;
@@ -229,8 +277,8 @@ export default {
 .drawer__row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 6px;
+  gap: 5px;
+  padding: 4px 2px;
   cursor: pointer;
   border: 1px solid transparent;
 }
@@ -273,7 +321,7 @@ button.drawer__name { border: 0; padding: 4px 0; }
   font-size: 10px;
   cursor: pointer;
   padding: 1px 6px;
-  min-width: 58px;
+  min-width: 26px;
 }
 .drawer__copy:hover {
   border-color: var(--app-color, #39ff14);
