@@ -373,7 +373,7 @@ export function createBotRunner({
           if (job.frame && job.frame.roomId !== connection.currentRoomId) return
           if (cooling) return
         }
-        const text = segments[i]
+        const text = Array.from(segments[i] || '').slice(0, 280).join('')
         if (!text) continue
         if (!connection.send({ type: 'message', text, badge })) return // 非 open 静默放弃
 

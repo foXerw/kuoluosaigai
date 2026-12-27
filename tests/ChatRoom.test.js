@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import ChatRoom from '../src/components/ChatRoom.vue'
 import RoomDrawer from '../src/components/RoomDrawer.vue'
@@ -118,12 +118,109 @@ describe('ChatRoom', () => {
     const w = mountRoom()
     await flush()
     const s = MockSocket.instances[0]
+    s.emit({ type: 'joined', roomId: 'setsubun', online: 1, selfId: 1 })
+    await w.vm.$nextTick()
     await w.find('input').setValue('hi there')
     await w.find('form').trigger('submit')
     const sent = framesOf(s)
     expect(sent[0]).toEqual({ type: 'join', roomId: 'setsubun' })
-    expect(sent[1]).toEqual({ type: 'message', text: 'hi there', badge: 'SETSUBUN' })
+    const frame = sent.find(f => f.type === 'message')
+    expect(frame).toMatchObject({ type: 'message', roomId: 'setsubun', text: 'hi there', badge: 'SETSUBUN' })
+    expect(frame.requestId).toBeTruthy()
+    s.emit({ type: 'sent', requestId: frame.requestId })
+    await w.vm.$nextTick()
+    expect(w.find('.chat__delivery').exists()).toBe(false)
     expect(w.find('input').element.value).toBe('')
+  })
+
+  it('offers a populated public channel without automatically moving a lone visitor', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    s.emit({ type: 'joined', roomId: 'setsubun', online: 1, selfId: 1 })
+    await w.vm.$nextTick()
+    expect(framesOf(s).at(-1)).toEqual({ type: 'counts', roomIds: PUBLIC })
+    s.emit({ type: 'counts', counts: { nebula: 3, amber: 0, magenta: 100 } })
+    await w.vm.$nextTick()
+    expect(w.get('.chat__alone button').text()).toContain('NEBULA')
+    expect(framesOf(s).filter(f => f.type === 'join')).toHaveLength(1)
+    await w.get('.chat__alone button').trigger('click')
+    expect(framesOf(s).at(-1)).toEqual({ type: 'join', roomId: 'nebula' })
+  })
+
+  it('counts code points, refuses oversize input, preserves unsent text and the next draft', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    s.emit({ type: 'joined', roomId: 'setsubun', online: 1, selfId: 1 })
+    await w.vm.$nextTick()
+    expect(w.text()).toContain('模型服务商')
+    expect(w.text()).toContain('查看频道人数')
+    const field = w.get('input')
+    await field.setValue('🌙'.repeat(281))
+    await w.get('form').trigger('submit')
+    expect(w.text()).toContain('281/280')
+    expect(framesOf(s).some(f => f.type === 'message')).toBe(false)
+    await field.setValue('first')
+    await w.get('form').trigger('submit')
+    const frame = framesOf(s).at(-1)
+    await field.setValue('second')
+    s.emit({ type: 'rate', requestId: frame.requestId, ts: 1 })
+    await w.vm.$nextTick()
+    expect(field.element.value).toBe('second')
+    await w.get('.chat__delivery button').trigger('click')
+    expect(field.element.value).toBe('first')
+    await w.get('.chat__delivery button').trigger('click')
+    expect(field.element.value).toBe('second')
+  })
+
+  it('restores rate-limited and disconnected drafts in their original room only', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    const join = async roomId => {
+      s.emit({ type: 'joined', roomId, online: 1, selfId: 1 })
+      await w.vm.$nextTick()
+    }
+    await join('setsubun')
+    const input = w.get('input')
+    await input.setValue('original')
+    await w.get('form').trigger('submit')
+    const { requestId } = framesOf(s).at(-1)
+    s.emit({ type: 'rate', requestId, ts: 1 })
+    await w.vm.$nextTick()
+    expect(input.element.value).toBe('original')
+    await join('amber')
+    expect(input.element.value).toBe('')
+    await join('setsubun')
+    await w.get('form').trigger('submit')
+    expect(framesOf(s).at(-1).requestId).toBe(requestId)
+    s.close()
+    await w.vm.$nextTick()
+    expect(input.element.value).toBe('original')
+  })
+
+  it('times out without a receipt and retries with the same ID', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    s.emit({ type: 'joined', roomId: 'setsubun', online: 1, selfId: 1 })
+    await w.vm.$nextTick()
+    vi.useFakeTimers()
+    try {
+      await w.get('input').setValue('maybe delivered')
+      await w.get('form').trigger('submit')
+      const { requestId } = framesOf(s).at(-1)
+      await vi.advanceTimersByTimeAsync(10001)
+      expect(w.get('input').element.value).toBe('maybe delivered')
+      await w.get('form').trigger('submit')
+      expect(framesOf(s).at(-1).requestId).toBe(requestId)
+      s.emit({ type: 'sent', requestId })
+      await vi.advanceTimersByTimeAsync(10001)
+      expect(w.get('input').element.value).toBe('')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('does not send empty input', async () => {
@@ -186,6 +283,8 @@ describe('ChatRoom', () => {
   it('retains a draft if the transport closes just before submit', async () => {
     const w = mountRoom()
     await flush()
+    MockSocket.instances[0].emit({ type: 'joined', roomId: 'setsubun', online: 1, selfId: 1 })
+    await w.vm.$nextTick()
     await w.get('input').setValue('keep me')
     MockSocket.instances[0].readyState = 2
     await w.get('form').trigger('submit')

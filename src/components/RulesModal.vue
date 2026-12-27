@@ -1,5 +1,5 @@
 <template>
-  <div class="rules" role="dialog" aria-modal="true" aria-label="站内规则">
+  <div v-focus-dialog class="rules" role="dialog" aria-modal="true" aria-label="站内规则">
     <header class="rules__top">
       <span class="rules__title">? RULES // 站内规则</span>
       <button class="rules__close" aria-label="关闭" @click="$emit('close')">✕</button>
@@ -21,9 +21,11 @@
 </template>
 
 <script>
+import { focusDialog } from '../focusDialog'
 import { RULES_SECTIONS } from '../chat/rulesContent'
 
 export default {
+  directives: { focusDialog },
   name: 'RulesModal',
   emits: ['close'],
   setup() {

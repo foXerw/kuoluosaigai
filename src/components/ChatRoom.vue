@@ -1,5 +1,5 @@
 <template>
-  <div class="chat">
+  <div v-focus-dialog class="chat" role="dialog" aria-modal="true" aria-label="聊天室">
     <div class="chat__top">
       <span class="chat__chan" :style="roomStyle">● ROOM {{ roomLabel }}</span>
       <button
@@ -32,15 +32,32 @@
       </div>
       <button v-if="!atBottom" class="chat__latest" @click="scrollToBottom">↓ 回到最新</button>
       <p v-if="status !== 'open' && error" class="chat__err">连接失败（{{ error }}）—— 多半是代理/防火墙拦截了 WebSocket</p>
+      <div v-if="alone" class="chat__alone">
+        <span>频道待机 · 这里只有你</span>
+        <button v-if="activeChannel" type="button" @click="join(activeChannel.roomId)">
+          前往 {{ activeChannel.prefix }} · {{ counts[activeChannel.roomId] }} 在线
+        </button>
+        <button type="button" @click="toggleDrawer">查看频道人数</button>
+        <button type="button" @click="createPrivate">新建房间并邀请</button>
+      </div>
+      <p class="chat__privacy">持码可入房 · 服务端不保存聊天正文。在场设备可转发历史，AI 机器人可能把近期对话发给模型服务商。</p>
+      <div v-if="editor.error || editor.sending || editor.recovery.length || length > limit" class="chat__delivery" role="status">
+        <span>{{ length > limit ? '消息超过 280 字，请缩短后发送' : editor.sending ? '等待确认…' : editor.error }}</span>
+        <button v-if="editor.recovery.length" type="button" @click="recover">
+          {{ draft ? '切换草稿' : '找回草稿' }} ({{ editor.recovery.length }})
+        </button>
+      </div>
       <form class="chat__input" @submit.prevent="onSubmit">
         <span class="chat__prompt">&gt;</span>
         <input
           v-model="draft"
           aria-label="聊天消息"
           class="chat__field"
-          :disabled="status !== 'open'"
-          :placeholder="status === 'open' ? '' : 'offline'"
+          :disabled="status !== 'open' || !currentRoom"
+          :placeholder="status === 'open' ? '输入消息，回车发送' : 'offline'"
+          :aria-invalid="length > limit"
         />
+        <span class="chat__counter" :class="{ over: length > limit }">{{ length }}/{{ limit }}</span>
       </form>
     </template>
 
@@ -64,9 +81,11 @@
 </template>
 
 <script>
+import { focusDialog } from '../focusDialog'
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
+import { useComposer } from '../composables/useComposer'
 import { useChat } from '../composables/useChat'
-import { channelByRoomId } from '../theme/channels'
+import { CHANNELS, PUBLIC_ROOM_IDS, channelByRoomId } from '../theme/channels'
 import RoomDrawer from './RoomDrawer.vue'
 import RulesModal from './RulesModal.vue'
 
@@ -89,6 +108,7 @@ function applyThemeColor(color, glow) {
 }
 
 export default {
+  directives: { focusDialog },
   name: 'ChatRoom',
   components: { RoomDrawer, RulesModal },
   props: {
@@ -97,8 +117,20 @@ export default {
   },
   emits: ['close'],
   setup(props, { emit }) {
-    const chat = useChat(props.url, { badge: props.channel?.prefix || '' })
-    const draft = ref('')
+    const chat = useChat(props.url, {
+      badge: props.channel?.prefix || '',
+      onReceipt: frame => composer.settle(frame),
+    })
+    const composer = useComposer(chat)
+    const alone = computed(() => chat.status.value === 'open' && !!chat.currentRoom.value &&
+      chat.online.value === 1 && !chat.messages.value.length)
+    const activeChannel = computed(() => CHANNELS
+      .filter(({ roomId }) => roomId !== chat.currentRoom.value &&
+        chat.counts.value[roomId] > 0 && chat.counts.value[roomId] < 100)
+      .sort((a, b) => chat.counts.value[b.roomId] - chat.counts.value[a.roomId])[0])
+    watch([alone, chat.currentRoom], ([empty]) => {
+      if (empty) chat.refreshCounts(PUBLIC_ROOM_IDS)
+    })
     const listEl = ref(null)
     const drawerOpen = ref(false)
     const rulesOpen = ref(false)
@@ -132,12 +164,6 @@ export default {
       return ''
     }
 
-    function onSubmit() {
-      const text = draft.value.trim()
-      if (!text || chat.status.value !== 'open') return
-      if (chat.send(text)) draft.value = ''
-    }
-
     // Esc 优先级（单一处理器，有序）：规则 → 抽屉 → 关闭聊天
     function onKey(e) {
       if (e.key !== 'Escape') return
@@ -156,6 +182,11 @@ export default {
       drawerOpen.value = !drawerOpen.value
       // 仅在打开且在线时刷新在线数；离线打开静默（R5：不发任何帧）
       if (drawerOpen.value && chat.status.value === 'open') chat.refreshCounts()
+    }
+
+    function createPrivate() {
+      drawerOpen.value = true
+      chat.create()
     }
 
     function toggleRules() {
@@ -212,7 +243,9 @@ export default {
       counts: chat.counts,
       joinNotice: chat.joinNotice,
       cache: chat.cache, // 集成测试校验用（removeRoom 后 cache.get 为空）；模板不消费
-      draft,
+      ...composer,
+      alone,
+      activeChannel,
       listEl,
       atBottom,
       onScroll,
@@ -225,8 +258,8 @@ export default {
       statusLabel,
       fmt,
       sysText,
-      onSubmit,
       toggleDrawer,
+      createPrivate,
       toggleRules,
       join: chat.join,
       create: chat.create,
@@ -346,6 +379,20 @@ export default {
   padding: 10px 16px;
   border-top: 1px solid #1f2a1f;
 }
+.chat__alone, .chat__delivery, .chat__privacy, .chat__counter {
+  font-size: 12px; line-height: 1.6; letter-spacing: 0;
+}
+.chat__alone, .chat__delivery {
+  display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; padding: 10px 16px;
+}
+.chat__alone button, .chat__delivery button {
+  font: inherit; color: inherit; background: none; cursor: pointer;
+  padding: 5px 8px; border: 1px solid currentColor;
+}
+.chat__privacy { color: #a1b3a8; margin: 0; padding: 6px 16px; }
+.chat__delivery, .chat__counter.over { color: #ffac80; }
+.chat__counter { opacity: .8; }
+.chat__field:focus-visible { outline: 1px solid currentColor; }
 .chat__prompt {
   opacity: 0.6;
 }

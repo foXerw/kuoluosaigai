@@ -1,5 +1,5 @@
 <template>
-  <div class="deck" role="dialog" aria-modal="true" aria-label="BOT DECK">
+  <div v-focus-dialog class="deck" role="dialog" aria-modal="true" aria-label="BOT DECK">
     <header class="deck__top">
       <span class="deck__title">&gt; BOT DECK // 个人 AI Bot 控制台</span>
       <button class="deck__close" aria-label="关闭" @click="$emit('close')">✕</button>
@@ -123,6 +123,7 @@
 </template>
 
 <script>
+import { focusDialog } from '../focusDialog'
 // BotDeck（Task 9 / spec §8.4）：BOT 控制台覆盖层——providers 配置 + 卡片列表 + 新建表单。
 // 唯一数据入口是 props.store（Task 8 createBotStore 单例）：卡片只 emit，本组件负责接线
 // startBot/stopBot/switchBotRoom/clearBotBuffer/updateBot/removeBot/removeProvider。
@@ -141,6 +142,7 @@ import { LEASE_KEY } from '../bots/lease'
 import { PUBLIC_ROOM_IDS } from '../theme/channels'
 
 export default {
+  directives: { focusDialog },
   name: 'BotDeck',
   components: { BotCard, RemoteDeck },
   props: {

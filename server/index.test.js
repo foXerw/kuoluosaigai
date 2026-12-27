@@ -97,22 +97,48 @@ describe('chat server', () => {
     ws.close()
   })
 
-  it('broadcasts messages in room with badge, id, ts and truncates text over 280 chars', async () => {
+  it('rejects overlong messages and accepts 280 Unicode code points intact', async () => {
     await boot()
     const conn = await connect()
     await nextFrame(conn.received) // assign
     const joined = await joinRoom(conn, 'magenta')
     expect(joined.type).toBe('joined')
     send(conn, { type: 'message', text: 'a'.repeat(300), badge: 'SETSUBUN' })
+    expect(await nextFrame(conn.received)).toMatchObject({ type: 'error', msg: 'too long' })
+    send(conn, { type: 'message', text: '🌙'.repeat(280), badge: 'SETSUBUN' })
     const msg = await nextFrame(conn.received)
     expect(msg.type).toBe('message')
     expect(msg.roomId).toBe('magenta')
     expect(msg.badge).toBe('SETSUBUN')
-    expect(msg.text).toHaveLength(280)
+    expect(msg.text).toBe('🌙'.repeat(280))
     expect(msg.nick).toMatch(/^ANON-/)
     expect(typeof msg.ts).toBe('number')
     expect(typeof msg.id).toBe('string')
     conn.ws.close()
+  })
+
+  it('acknowledges only accepted messages, deduplicates retries and identifies rate errors', async () => {
+    await boot()
+    const c = await connect()
+    await nextFrame(c.received)
+    await joinRoom(c, 'magenta')
+    const frame = { type: 'message', text: 'test', roomId: 'magenta', requestId: 'repeat' }
+    send(c, { ...frame, roomId: 'amber' })
+    expect(await nextFrame(c.received)).toMatchObject({ type: 'error', requestId: 'repeat' })
+    send(c, frame)
+    const message = await nextFrame(c.received)
+    expect(message.type).toBe('message')
+    expect(message.requestId).toBeUndefined()
+    expect(await nextFrame(c.received)).toEqual({ type: 'sent', requestId: 'repeat' })
+    send(c, frame)
+    expect(await nextFrame(c.received)).toEqual({ type: 'sent', requestId: 'repeat' })
+    for (let i = 1; i < 10; i++) {
+      send(c, { type: 'message', text: 'normal' })
+      expect((await nextFrame(c.received)).type).toBe('message')
+    }
+    send(c, { ...frame, requestId: 'extra' })
+    expect(await nextFrame(c.received)).toMatchObject({ type: 'rate', requestId: 'extra' })
+    c.ws.close()
   })
 
   it('默认 nick / 房号 / 消息 id 前缀不依赖 Math.random', async () => {

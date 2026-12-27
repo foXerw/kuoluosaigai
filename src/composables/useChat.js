@@ -29,7 +29,7 @@ function storeNick(n) {
   }
 }
 
-export function useChat(url, { badge = '' } = {}) {
+export function useChat(url, { badge = '', onReceipt } = {}) {
   const status = ref('closed')
   const nick = ref(null)
   const error = ref(null) // 最近一次连接失败的简短原因（如 close 1006），供 UI 与控制台提示
@@ -176,6 +176,12 @@ export function useChat(url, { badge = '' } = {}) {
   }
 
   function handleFrame(frame) {
+    if (frame.requestId && ['sent', 'rate', 'error'].includes(frame.type)) {
+      onReceipt?.(frame)
+      if (frame.type !== 'rate') return
+      if (currentRoom.value) pushSys(currentRoom.value, frame)
+      return
+    }
     switch (frame.type) {
       case 'assign':
         nick.value = frame.nick
@@ -225,7 +231,12 @@ export function useChat(url, { badge = '' } = {}) {
       case 'rate':
         handleRate(frame)
         break
-      // 'error' 与未知帧：静默忽略（同 v1）
+      case 'error':
+        if (pendingRoomAction) {
+          pendingRoomAction = null
+          setNotice('TRY AGAIN')
+        }
+        break
     }
   }
 
@@ -300,7 +311,11 @@ export function useChat(url, { badge = '' } = {}) {
     pendingRoomAction = 'create'
   }
 
-  function send(text) {
+  function send(text, requestId) {
+    if (requestId) {
+      if (!currentRoom.value || pendingRoomAction) return false
+      return sendFrame({ type: 'message', text, badge, requestId, roomId: currentRoom.value })
+    }
     return sendFrame({ type: 'message', text, badge })
   }
 

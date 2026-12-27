@@ -4,6 +4,7 @@
       <p v-for="(l, i) in lines" :key="i" class="boot__line"><span class="boot__prompt">&gt;</span> {{ l }}</p>
       <p v-if="!done" class="boot__current glow">{{ currentText }}<span class="boot__cursor">▋</span></p>
     </div>
+    <button v-if="!done" type="button" class="boot__hint boot__skip" @click.stop="$emit('ready')">[ 跳过开机 ]</button>
     <button v-if="done" type="button" class="boot__hint glow">[ press ENTER to join ]</button>
   </div>
 </template>

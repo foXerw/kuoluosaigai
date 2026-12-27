@@ -22,7 +22,7 @@ const MIME = {
   '.map': 'application/json; charset=utf-8',
 }
 
-// 只长期缓存 Vue CLI 输出的带内容哈希的脚本和样式。HTML、图标与 SPA 回退始终重新验证。
+// 只长期缓存 Vite 输出的带内容哈希的脚本和样式。HTML、图标与 SPA 回退始终重新验证。
 const HASHED = /\.[a-f0-9]{8}\.(js|css)$/i
 
 function acceptsGzip(value = '') {

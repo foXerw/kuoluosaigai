@@ -44,6 +44,7 @@ describe('RoomDrawer', () => {
     const w = mountDrawer({ rooms: PUBLIC_ROOM_IDS })
     const rows = w.findAll('.drawer__row--public')
     expect(rows).toHaveLength(4)
+    expect(rows.every(row => row.element.tagName === 'BUTTON' && row.element.tabIndex === 0)).toBe(true)
     const text = w.text()
     expect(text).toContain('SETSUBUN')
     expect(text).toContain('NEBULA')

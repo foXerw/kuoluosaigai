@@ -4,13 +4,13 @@
 
 ![kuoluosaigai 主界面](docs/screenshot.png)
 
-打开站点，像在接入一个匿名频道：开机序列逐行打印日志、光标闪烁，按回车或点击屏幕，一道扫描线自上而下扫过，露出黑底扫描线的主界面。随机分到一个频道（绿/青/品红/琥珀），代号 + 频率显示在顶栏。点中央脉动的「进入聊天室」，服务端即时给你分配一个 `ANON-XXXX` 匿名代号，进入全屏终端聊天——消息即焚、无需登录、在线人数实时可见。还能开一个只有你知道 ID 的私房把朋友叫来：房间就是一个 6 位短码，服务器不存任何聊天记录，记忆只在在场者的浏览器之间流转。
+打开站点，像在接入一个匿名频道：开机序列逐行打印日志、光标闪烁，按回车或点击屏幕，一道扫描线自上而下扫过，露出黑底扫描线的主界面。随机分到一个频道（绿/青/品红/琥珀），代号 + 频率显示在顶栏。点中央脉动的「进入聊天室」，服务端即时给你分配一个 `ANON-XXXX` 匿名代号，进入全屏终端聊天——无需登录、在线人数实时可见。还能开一个只有你知道 ID 的私房把朋友叫来：房间就是一个 6 位短码，服务器不存任何聊天记录，历史由在场浏览器和常驻机器人在内存中接力转发。
 
 ## 特性
 
 - **开机序列 + 接入动画**：打字机式终端日志 + 闪烁光标；Enter 键 / 点击任意处触发，自上而下扫描线 wipe 露出主界面（三态相位 `boot → wiping → shell`，reduced-motion 直达终态）
 - **4 个随机频道**：SETSUBUN(绿) / NEBULA(青) / MAGENTA(品红) / AMBER(琥珀)，sessionStorage 持久，刷新不跳变；状态栏 🔄 RESHUFFLE 一键换频，主色经 CSS 变量 全局注入
-- **真匿名聊天室**：Node + WebSocket 自托管后端，随机昵称（不可自选）、频道徽章、纯文本 + 限速(10/min) + 长度截断(280)、真实在线计数、断线退避重连
+- **真匿名聊天室**：Node + WebSocket 自托管后端，随机昵称（不可自选）、频道徽章、纯文本 + 限速(10/min) + 超长拒绝（280 个 Unicode 码点）、真实在线计数、断线退避重连
 - **长对话**：首页待机显示 STANDBY，入房后才显示真实在线人数。聊天列表达到上限后继续跟随新消息。向上翻阅时保持阅读位置，点「↓ 回到最新」恢复跟随。
 - **多聊天室**：房间 = 6 位 `[a-z0-9]` 短码 ID，除此之外零元数据。四个公共房承接抽签落地；抽屉里可新建私房（复制 ID 邀友）、按 ID 加入（未知 ID 拒绝——碰运气需要运气）、从列表移除。服务器没有房间目录、不可搜索；聊天记录**不落服务器**——记忆存在在场者的浏览器里，新人进入向在场者索取并多数派合并，最后一人离开，这段共同记忆就此消亡。护栏：100 人/房、历史 200 条/份、浏览器 LRU 20 房×500 条、输错 ID 10 次/分、建房 5 间/分、切房 20 次/分。站内 RULES 页向用户讲明全部规则
 - **个人 AI Bot（BOT DECK）**：顶栏 BOT 入口开控制台——自建「人格卡」（名字/性格/话痨度/温度等），每个 bot 以匿名参与者连进你指定的房间，按拟人节奏接话与发起闲聊（概率分档、思考/打字延迟、小时预算、rate 限频退避、随机 AFK）。AI 服务商自配：DeepSeek/Kimi/OpenRouter 预设或任意 OpenAI 兼容 baseUrl，**API key 只存你本机浏览器（localStorage），页面代码直连服务商**，聊天服务器不经手。同机多标签用租约心跳互斥，保证同一 bot 只在一处跑；**关标签页即停**：dispose 停全部 runner、释放租约、冲刷 token 用量。同房多 bot 按「家族」协调（对话预算共享视角、房间级闲置发起调度）。**P4 拟人化**：上下文压成 transcript 单条、注入公开贴吧真实短句 few-shot，按人似分布抽目标字数，允许模型选择沉默，一条输出可拆 2–4 条间隔发送；静默窗内被点名会进入「迷糊层」（更慢、更短、不拆段）。**P3 远端 deck**：BOT DECK 头部可切换「本浏览器 / 已配对 daemon 设备」，在手机上用 `saigai-bot pair` 的 6 位码接管常驻设备；远端只能看到 keyHint，API key 永不进中继
@@ -21,17 +21,26 @@
 
 | 层 | 技术 |
 |---|---|
-| 前端 | Vue 3 + Vitest。终端界面与控制台共用原生控件和 CSS 主题变量 |
+| 前端 | Vue 3 + Vite + Vitest。终端界面与控制台共用原生控件和 CSS 主题变量 |
 | 后端 | Node.js + [`ws`](https://www.npmjs.com/package/ws)，无框架、无数据库；落盘只有房间 ID 注册表 `server/data/rooms.log`（append-only）与设备配对表 `server/data/devices.json`（P3a），消息内容永不落盘 |
 | 传输 | WebSocket，JSON 文本帧 |
 | bot 核心包 | [`packages/bot-core`](packages/bot-core/)（`kuoluosaigai-bot-core`）：浏览器 BOT DECK 面板与 `saigai-bot` 常驻 daemon 共用的**宿主无关核心**——纯 ESM、零 Vue/DOM/localStorage，浏览器与 Node 两侧只是注入的宿主原语不同 |
 
 生产默认统一服务：一个 Node 进程同端口托管 `dist/` 静态与 WebSocket（见下方部署）。多房间协议与 P2P 记忆的现行权威文档：[`docs/superpowers/specs/2026-10-20-kuoluosaigai-multi-room-design.md`](docs/superpowers/specs/2026-10-20-kuoluosaigai-multi-room-design.md)；[`docs/chatroom-architecture.md`](docs/chatroom-architecture.md) 为 v2 时期的历史技术文档（含大量「为什么这么设计」的问答，但单房间设定已过时）。
 
+## 发送、回执与隐私
+
+- 开机动画可以直接跳过。独自进入空房时可以查看公共频道人数，选择有人且未满的频道，或新建房间后复制房号邀请朋友。随机频道不会自动切换。
+- 单条消息最多 280 个 Unicode 码点。超长原文留在输入框。每个房间可有一条等待确认的消息，等待时可继续编辑下一条。限速、断线或 10 秒未收到回执时可恢复草稿。草稿仅随当前聊天室界面保留，关闭聊天或刷新页面后丢弃。
+- 浏览器在 `message` 中附带 `roomId` 和随机 `requestId`。服务端广播后向发送者单独返回 `sent`，拒绝时返回对应的 `error` 或 `rate`。确认只表示服务端已接受。最近 2 分钟内，同房间重复请求只回执一次发送结果，最多保留 4096 个请求标识，不保存正文。服务端重启、记录淘汰或超时后，请核对消息再重试。前后端分开托管时请先升级服务端。
+- 持有房间码即可加入。服务器不保存聊天正文，但在场设备可以转发历史。AI 机器人可能将最近最多 40 条上下文发给配置的模型服务商。独立设备上的机器人不会随浏览器关闭而下线。
+
 ## 本地开发
 
+开发与构建使用 Node.js 22.13+，推荐 Node 24。Vite 保留了 `VUE_APP_WS_URL` 和原有端口。
+
 ```bash
-npm install                # workspaces 会同时装好 server/ 子包
+npm ci                     # 按锁文件安装所有工作区
 npm run dev                # 前端 http://localhost:8080（被占用会自增端口）
 
 # 后端聊天服务（另开终端，换个端口避免打架）
@@ -48,8 +57,7 @@ npm test               # 浏览器端、聊天服务与 daemon 全量测试，�
 npm run build          # 生产构建，产物在 dist/
 ```
 
-> 根目录直接 `npm test` 会同时跑前端 + 后端（workspaces）。
-> `npm test` 的 Node 地板是 **≥ 22**：`tests/botCoreNodeE2e.test.js` 直接使用 Node 原生全局 `WebSocket`（本机 v24 实测；此前由 jsdom 代供，抽包后纯 Node e2e 不再享有——这正是 P1 daemon 的处境）。未加 `engines` 字段，此约束以文档为准。
+推送前运行 `npm run verify`，包含前端、共享核心、服务端和常驻机器人的测试，以及 ESLint、生产构建和静态预压缩。
 
 ## 部署（统一服务）
 
@@ -91,6 +99,10 @@ npm start            # 默认 http/ws://localhost:8080，平台用 PORT 环境�
 - `devices.json`（P3a）：设备身份（令牌 hash）与已配对浏览器 session。丢了不会泄露任何 key，但所有浏览器需要重新 `pair`；daemon 的本地令牌不变，重新扫码即可。可用 `KUO_DEVICES_FILE` 指到持久盘。
 
 容器文件系统临时的平台（Render / Railway / Fly 免费版等）请把持久卷挂到 `server/data/`，或用 `KUO_ROOMS_FILE`/`KUO_DEVICES_FILE` 指到持久盘。
+
+### 在 Microverse 上部署
+
+仓库已用 `microverse.buildExclude` 把 `server/data` 排除在构建指纹之外。创建房间和更新设备表不会再触发不必要的重新构建。此设置只影响构建判断，不会移动、删除或备份数据。更换应用目录时优先使用外部持久目录，停写后备份并复制原文件，配置上述两个绝对路径，再验证旧房间与设备配对。外部目录须单独备份。
 
 ### 配对限速的运维前提（P3a/Q8）
 
@@ -158,4 +170,4 @@ packages/bot-core/        # kuoluosaigai-bot-core：浏览器面板与未来 sai
 - [x] P2 交付形态：可发布 npm 包 + Docker/NAS compose + PVE/NAS/Windows 三路线部署文档
 - [x] P3 控制中继：服务端设备通道/配对/路由、daemon 设备客户端/pair/revoke、浏览器远端 BOT DECK（本机/设备切换、会话撤销、keyHint）
 - [x] 硬化与性能基线：useChat socket 竞态、history 帧清洗、badge 截断、crypto 随机源、全局建房闸、HTML no-cache；`history-req` 扇出上限 3（历史流量 -69%，见 `docs/perf-baseline.md`）
-- [ ] 后续：后端水平扩展（Redis pub/sub）、a11y 打磨（aria-label/焦点陷阱）、HTTPS/wss（解公司网络拦截）
+- [ ] 后续：后端水平扩展（Redis pub/sub）、进一步测试读屏体验、HTTPS/wss（解公司网络拦截）

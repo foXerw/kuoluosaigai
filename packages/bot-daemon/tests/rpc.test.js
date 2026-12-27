@@ -249,7 +249,7 @@ it('snapshot 返回 JSON.stringify 炸得动的值（BigInt）→ 500 固定体�
 
 it('拒绝绑 ::1（Minor 3：allowlist 与 client 面一致——rpc.json 形状里没有 host 字段，v6 回环绑了 status 也够不着，不留半截协议）', async () => {
   const dir = freshDir()
-  let err = null
+  let err
   let handle = null
   try {
     handle = await startControlServer({ dir, host: '::1', snapshot: () => ({}) })

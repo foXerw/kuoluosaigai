@@ -38,6 +38,13 @@ describe('BootSequence', () => {
     expect(wrapper.emitted('ready')).toBeFalsy()
   })
 
+  it('offers an explicit skip while the sequence is running', async () => {
+    vi.useFakeTimers()
+    wrapper = mount(BootSequence, { props: { reducedMotion: false } })
+    await wrapper.get('.boot__skip').trigger('click')
+    expect(wrapper.emitted('ready')).toHaveLength(1)
+  })
+
   it('does not emit ready before the typewriter finishes', () => {
     vi.useFakeTimers()
     wrapper = mount(BootSequence, { props: { reducedMotion: false } })

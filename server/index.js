@@ -127,6 +127,9 @@ export function createServer(opts = {}) {
   const clients = new Map() // ws -> { connId, nick, roomId, times, joinFails, creates, switches }
   const rooms = new Map() // roomId -> Set<ws>
   const byConnId = new Map() // selfId(connId) -> ws：history-res 点对点路由用，入房登记、断连删除
+  // Only random request IDs are retained. An acknowledgement lost during a
+  // reconnect can be retried without broadcasting the same text a second time.
+  const receipts = new Map()
   const globalCreates = [] // 服务端级建房滑窗（跨连接）
   let connSeq = 0
   let msgSeq = 0
@@ -338,15 +341,27 @@ export function createServer(opts = {}) {
           createRoom(ws, info)
           break
         case 'message': {
-          if (!info.roomId) {
-            send(ws, { type: 'error', msg: 'not in room' })
+          const requestId = typeof frame.requestId === 'string' && /^[a-z0-9-]{1,64}$/i.test(frame.requestId)
+            ? frame.requestId : null
+          const receipt = requestId ? { requestId } : {}
+          if (!info.roomId || (requestId && frame.roomId !== info.roomId)) {
+            send(ws, { type: 'error', msg: 'not in room', ...receipt })
+            break
+          }
+          const key = requestId && info.roomId + '/' + requestId
+          if (key && receipts.get(key) > now()) {
+            send(ws, { type: 'sent', requestId })
+            break
+          }
+          const text = asStr(frame.text)
+          if (text.length > MAX_LEN * 2 || Array.from(text).length > MAX_LEN) {
+            send(ws, { type: 'error', msg: 'too long', ...receipt })
             break
           }
           if (rateLimited(info)) {
-            send(ws, { type: 'rate', ts: now() })
+            send(ws, { type: 'rate', ts: now(), ...receipt })
             break
           }
-          const text = asStr(frame.text, MAX_LEN)
           const id = bootToken + (++msgSeq).toString(36)
           sendToRoom(info.roomId, {
             type: 'message',
@@ -358,6 +373,12 @@ export function createServer(opts = {}) {
             badge: Array.from(asStr(frame.badge)).slice(0, 32).join(''),
             text,
           })
+          if (key) {
+            receipts.delete(key)
+            if (receipts.size >= 4096) receipts.delete(receipts.keys().next().value)
+            receipts.set(key, now() + 120000)
+            send(ws, { type: 'sent', requestId })
+          }
           break
         }
         case 'history-req': {

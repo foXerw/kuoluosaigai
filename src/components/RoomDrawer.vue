@@ -1,5 +1,5 @@
 <template>
-  <aside class="drawer">
+  <aside v-focus-dialog class="drawer" role="dialog" aria-modal="true" aria-label="房间列表">
     <div class="drawer__head">
       <span class="drawer__title">▚ ROOMS</span>
       <button class="drawer__close" aria-label="关闭房间列表" @click="$emit('close')">✕</button>
@@ -8,7 +8,7 @@
     <div class="drawer__body">
       <section class="drawer__section">
         <h3 class="drawer__label">PUBLIC</h3>
-        <div
+        <button type="button"
           v-for="id in publicRooms"
           :key="id"
           class="drawer__row drawer__row--public"
@@ -18,11 +18,12 @@
           <span class="drawer__dot" :style="{ color: dotColor(id) }">●</span>
           <span class="drawer__name">{{ displayName(id) }}</span>
           <span class="drawer__count">{{ countOf(id) }}</span>
-        </div>
+        </button>
       </section>
 
       <section v-if="privateRooms.length" class="drawer__section">
         <h3 class="drawer__label">MY ROOMS</h3>
+        <p class="drawer__privacy">分享前请留意，持码者都能进入，机器人可能将对话发给模型服务商。</p>
         <div
           v-for="id in privateRooms"
           :key="id"
@@ -31,12 +32,12 @@
           @click="join(id)"
         >
           <span class="drawer__dot">●</span>
-          <span class="drawer__name">{{ id }}</span>
+          <button type="button" class="drawer__name" @click.stop="join(id)" :aria-label="'加入房间 ' + id">{{ id }}</button>
           <span class="drawer__count">{{ countOf(id) }}</span>
-          <button class="drawer__copy" :title="id" @click.stop="copyId(id)">
+          <button class="drawer__copy" :aria-label="'复制房间码 ' + id" :title="id" @click.stop="copyId(id)">
             {{ copiedId === id ? 'COPIED' : '⧉' }}
           </button>
-          <button class="drawer__remove" @click.stop="remove(id)">✕</button>
+          <button class="drawer__remove" :aria-label="'移除房间 ' + id" @click.stop="remove(id)">✕</button>
         </div>
       </section>
 
@@ -45,20 +46,22 @@
 
     <form class="drawer__foot" @submit.prevent="onSubmit">
       <span class="drawer__prompt">&gt;</span>
-      <input v-model="idDraft" class="drawer__field" placeholder="id" spellcheck="false" />
-      <button type="submit" class="drawer__go">⏎</button>
+      <input v-model="idDraft" class="drawer__field" aria-label="房间码" placeholder="id" spellcheck="false" />
+      <button type="submit" class="drawer__go" aria-label="加入房间">⏎</button>
       <button type="button" class="drawer__new" @click="$emit('create')">[+ NEW]</button>
     </form>
   </aside>
 </template>
 
 <script>
+import { focusDialog } from '../focusDialog'
 import { ref, computed, onBeforeUnmount } from 'vue'
 import { PUBLIC_ROOM_IDS, channelByRoomId } from '../theme/channels'
 
 const COPIED_MS = 1000 // ⧉ → COPIED 的回显窗口，兼作防重复点击护栏
 
 export default {
+  directives: { focusDialog },
   name: 'RoomDrawer',
   props: {
     rooms: { type: Array, default: () => [] }, // string[]：全部房间 id（含公共房）
@@ -230,6 +233,12 @@ export default {
   cursor: pointer;
   border: 1px solid transparent;
 }
+button.drawer__row, button.drawer__name {
+  background: none; font: inherit; text-align: left; color: inherit;
+  width: 100%; cursor: pointer;
+}
+button.drawer__name { border: 0; padding: 4px 0; }
+.drawer__privacy { color: #a1b3a8; line-height: 1.6; font-size: 12px; }
 .drawer__row:hover {
   background: #0a0e0a;
   border-color: #1f2a1f;

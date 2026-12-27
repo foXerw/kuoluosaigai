@@ -238,7 +238,7 @@ export function createRelay({
     if (!daemonByDevice.has(deviceId)) reply(ws, { t: 'dev-offline', deviceId })
   }
 
-  function pairNew(ws, frame) {
+  function pairNew(ws) {
     const info = infoByWs.get(ws)
     if (!info || info.role !== 'daemon') return reply(ws, { t: 'error', msg: 'unauthorized' })
     if (!allowed(pairNewBuckets, ws, pairNewLimit, pairWindowMs)) return reply(ws, { t: 'rate', ts: now() })
@@ -472,7 +472,7 @@ export function createRelay({
       switch (frame.t) {
         case 'dev-auth': auth(ws, frame); return true
         case 'pair-claim': claim(ws, frame, meta); return true
-        case 'pair-new': pairNew(ws, frame); return true
+        case 'pair-new': pairNew(ws); return true
         case 'dev-state': devState(ws, frame); return true
         case 'dev-cmd': devCmd(ws, frame); return true
         case 'dev-res': devRes(ws, frame); return true

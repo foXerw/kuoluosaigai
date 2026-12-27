@@ -310,7 +310,7 @@ describe('Task 11：结构化 stdout 日志（§8.2）', () => {
       written.push(String(s))
       return true
     }
-    let code = -1
+    let code
     try {
       code = await main(['run', '--once', '--data-dir', path.join(os.tmpdir(), 'saigai-log-t11-cli')], {
         load: async () => raw,
