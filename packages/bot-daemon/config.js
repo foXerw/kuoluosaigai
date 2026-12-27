@@ -281,7 +281,7 @@ export function validateConfig(raw) {
       }
       const bot = { id: b.id, name: b.name, persona: b.persona, room: b.room, chattiness, temperature }
       if (b.budget !== undefined) {
-        if (!validBudget(b.budget)) errors.push(at + '.budget: 需提供正数 limit、每百万 input/output 单价和正整数 requests，选填 dailyLimit、monthlyLimit 必须为正数')
+        if (!validBudget(b.budget)) errors.push(at + '.budget: 需提供正数 limit、每百万 input/output 单价和正整数 requests，选填 dailyLimit、monthlyLimit 必须为正数，autoResume 仅在设置周期额度时可启用')
         else bot.budget = { ...b.budget }
       }
       if (hourlyBudget !== undefined) bot.hourlyBudget = hourlyBudget

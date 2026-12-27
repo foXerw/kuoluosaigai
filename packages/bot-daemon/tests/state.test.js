@@ -292,6 +292,40 @@ describe('目录与文件归属', () => {
 })
 
 describe('persistent per-bot spending', () => {
+  it('does not dispatch on reservation failure, and keeps a failed settlement blocked across restarts', async () => {
+    const dir = freshDir()
+    const file = path.join(dir, 'state.json.test.usage.json')
+    const day = '2026-05-30T23:30:00Z'
+    const first = await run(dir, day)
+    fs.mkdirSync(file + '.tmp')
+    expect(first.reserve().code).toBe('storage')
+    expect(fs.existsSync(file)).toBe(false)
+    fs.rmdirSync(file + '.tmp')
+    const second = await run(dir, day)
+    expect(second.reserve().reason).toBeUndefined()
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).pending).toMatch(/^[0-9a-f]{32}$/)
+    fs.mkdirSync(file + '.tmp')
+    expect(second.record({ promptTokens: 118, completionTokens: 13 })).toBeNull()
+    fs.rmdirSync(file + '.tmp')
+    const next = await run(dir, day)
+    expect(next.reserve().code).toBe('unsettled')
+    expect((await run(dir, '2026-06-01')).inspect().code).toBe('unsettled')
+  })
+
+  it('releases rejected attempts and preserves a late charge across a restart', async () => {
+    const dir = freshDir()
+    const day = '2026-05-30T23:30:00Z'
+    const first = await run(dir, day)
+    first.reserve()
+    first.cancel()
+    expect(first.reserve().reason).toBeUndefined()
+    const next = await run(dir, day)
+    expect(next.inspect().code).toBe('unsettled')
+    first.record({ promptTokens: 118, completionTokens: 13 })
+    expect(next.inspect().code).toBe('daily')
+    expect(next.inspect().totals.promptTokens).toBe(118)
+  })
+
   const budget = { limit: 1, input: 2, output: 8, requests: 20, dailyLimit: 0.0003, monthlyLimit: 0.0006 }
 
   function run(dir, day) {

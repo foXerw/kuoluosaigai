@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { createServer as createGateway, connect as connectTcp } from 'node:net'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { createServer } from '../server/index.js'
@@ -40,6 +41,10 @@ test('production chat handles delivery, full rooms and private drafts across a s
   await second.locator('.chat__field:enabled').waitFor()
   await first.getByText('2 online', { exact: false }).first().waitFor()
   const field = second.locator('.chat__field')
+  for (const btn of await second.locator('.chat__top button').all()) {
+    const box = await btn.boundingBox()
+    assert.ok(box.height >= 44 && box.width >= 44)
+  }
   await field.fill('sender to peer')
   await field.press('Enter')
   await first.locator('.chat__body').filter({ hasText: 'sender to peer' }).waitFor()
@@ -273,7 +278,8 @@ test('an idle tab preserves the deck and a lease transfer stops the old backgrou
   await b.locator('.bot-card__start').click()
   await b.getByText('RUNNING', { exact: true }).waitFor()
   await a.locator('.shell__botdeck').click()
-  await a.getByText('STOPPED', { exact: true }).waitFor()
+  await a.locator('.bot-card__tabhint').waitFor()
+  assert.equal(await a.locator('.bot-card__state').count(), 0)
   assert.equal(await a.locator('.bot-card__start').isDisabled(), true)
   await a.locator('.bot-card__request-stop').click()
   await b.getByText('STOPPED', { exact: true }).waitFor()
@@ -317,6 +323,7 @@ test('mobile downloads use the actual server, satisfy daemon validation and reje
   await a.locator('.bot-card__edit input[type=checkbox]').check()
   const fields = a.locator('.bot-card__edit input[type=number]')
   for (const [i, n] of ['0.01', '2', '8', '1', '0.03', '0.5'].entries()) await fields.nth(i).fill(n)
+  await a.getByLabel(/周期额度重置后自动恢复/).check()
   for (const selector of ['.bot-card__stop', '.bot-card__remove', '.bot-card__save']) {
     assert.ok((await a.locator(selector).boundingBox()).height >= 44)
   }
@@ -343,11 +350,62 @@ test('mobile downloads use the actual server, satisfy daemon validation and reje
     assert.equal(result.cfg.provider.apiKey, 'injected-test-key')
     assert.equal(result.cfg.serverUrl, url)
     assert.deepEqual(result.cfg.bots[0].budget, {
-      limit: 0.01, input: 2, output: 8, requests: 1, dailyLimit: 0.03, monthlyLimit: 0.5,
+      limit: 0.01, input: 2, output: 8, requests: 1, dailyLimit: 0.03, monthlyLimit: 0.5, autoResume: true,
     })
   } finally {
     if (original === undefined) delete process.env.KUO_LLM_KEY
     else process.env.KUO_LLM_KEY = original
   }
+  assert.deepEqual(errors, [])
+})
+
+test('draining an old slot reunites a private room through the same gateway without sending its draft', { timeout: 45000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kuo-drain-'))
+  const files = { roomsFile: join(root, 'rooms.log'), devicesFile: join(root, 'devices.json') }
+  const blue = createServer(files)
+  const green = createServer(files)
+  let target = await blue.start(0, '127.0.0.1')
+  const next = await green.start(0, '127.0.0.1')
+  // Simulate a cutover that changes routing only for new TCP connections.
+  const proxy = createGateway(client => {
+    const upstream = connectTcp(target, '127.0.0.1')
+    for (const [a, b] of [[client, upstream], [upstream, client]]) {
+      a.on('error', () => b.destroy())
+      a.on('close', () => b.destroy())
+      a.pipe(b)
+    }
+  })
+  let browser
+  t.after(async () => {
+    await browser?.close()
+    proxy.close()
+    await Promise.all([blue.close(), green.close()])
+    await rm(root, { recursive: true, force: true })
+  })
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve))
+  const port = proxy.address().port
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined })
+  const errors = []
+  const a = await enterRoom(browser, errors, port, 390)
+  await a.getByRole('button', { name: '新建房间并邀请' }).click()
+  await a.locator('.drawer__row--private.is-current .drawer__share').click()
+  const id = new URL(await a.getByLabel('房间邀请链接').inputValue()).hash.slice(6)
+  await a.locator('.drawer__close').click()
+  const field = a.locator('.chat__field')
+  await field.fill('保留这条草稿')
+  assert.equal((await fetch('http://127.0.0.1:' + next + '/readyz')).status, 204)
+  target = next
+  const b = await enterRoom(browser, errors, port, 320, id)
+  await b.locator('.chat__chan').filter({ hasText: id }).waitFor()
+  await blue.drain()
+  for (const page of [a, b]) await page.locator('.chat__meta').filter({ hasText: '2 online' }).waitFor()
+  assert.equal(await field.inputValue(), '保留这条草稿')
+  assert.equal(await b.locator('.chat__body').count(), 0)
+  await field.press('Enter')
+  await b.locator('.chat__body').filter({ hasText: '保留这条草稿' }).waitFor()
+  await b.locator('.chat__field').fill('已收到')
+  await b.locator('.chat__field').press('Enter')
+  await a.locator('.chat__body').filter({ hasText: '已收到' }).waitFor()
+  for (const page of [a, b]) assert.equal(await page.locator('.chat__body').count(), 2)
   assert.deepEqual(errors, [])
 })

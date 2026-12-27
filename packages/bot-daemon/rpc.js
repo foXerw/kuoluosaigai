@@ -59,6 +59,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
+import { reasonText } from 'kuoluosaigai-bot-core'
 
 export const RPC_FILE_NAME = 'rpc.json'
 export const SECRET_HEADER = 'x-saigai-secret'
@@ -411,6 +412,8 @@ function statusRender(o, snap, dataDir) {
           (Number.isFinite(b.hourCount) ? b.hourCount : '?') +
           (b.limits ? '/' + b.limits.hourlyCap + ' | 请求 ' + b.limits.attempts +
             (b.limits.budget ? '/' + b.limits.budget.requests + ' | 费用上限 ' + b.limits.budget.limit : '') +
+            (reasonText(b.limits.reasonCode) ? ' | ' + reasonText(b.limits.reasonCode) : '') +
+            (b.limits.resumeAt ? ' | 预计恢复 ' + new Date(b.limits.resumeAt).toISOString() : '') +
             (b.limits.pending ? ' | 额度变更待重启机器人' : '') : '') +
           ' | 会话 p' +
           (s.promptTokens !== undefined ? s.promptTokens : '?') +

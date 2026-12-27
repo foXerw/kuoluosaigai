@@ -111,7 +111,9 @@ export function createBotConnection({
       const code = ev && typeof ev.code === 'number' ? ev.code : null
       setStatus('closed', code ? `close ${code}` : undefined)
       if (closedByUser) return
-      const delay = BOT_BACKOFF[Math.min(retries, BOT_BACKOFF.length - 1)]
+      const delay = code === 1012 && !retries
+        ? 180 + Math.floor(Math.random() * 420)
+        : BOT_BACKOFF[Math.min(retries, BOT_BACKOFF.length - 1)]
       retries += 1
       retryTimer = setTimeoutImpl(openSocket, delay)
     }

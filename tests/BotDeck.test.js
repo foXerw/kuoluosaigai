@@ -51,6 +51,30 @@ function setup() {
 }
 
 describe('BotDeck', () => {
+  it('enables takeover without reopening, and a renewed lease extends the countdown', async () => {
+    vi.useFakeTimers()
+    const { store, w } = setup()
+    try {
+      store.addBot({ id: 'nova', name: 'Nova', roomId: 'nebula' })
+      const renew = () => {
+        localStorage.setItem(LEASE_KEY, JSON.stringify({ nova: { tabId: 'tab-B', ts: Date.now() } }))
+        window.dispatchEvent(new StorageEvent('storage', { key: LEASE_KEY }))
+      }
+      renew()
+      await vi.advanceTimersByTimeAsync(50000)
+      expect(w.text()).toContain('10 秒后可接管')
+      renew()
+      await vi.advanceTimersByTimeAsync(11000)
+      expect(w.get('.bot-card__start').element.disabled).toBe(true)
+      await vi.advanceTimersByTimeAsync(49000)
+      expect(w.get('.bot-card__start').element.disabled).toBe(false)
+      expect(w.text()).not.toContain('另一标签')
+    } finally {
+      w.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('P3c：注入 remote 时显示 deck 切换；选设备切到 RemoteDeck', async () => {
     const runnerStub = makeRunnerStub()
     const store = createBotStore({

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createBotRunner } from 'kuoluosaigai-bot-core'
+import { createSpending } from '../packages/bot-core/spending.js'
 import { IDLE_KICK, MAX_TEXT, SYSTEM_TEMPLATE } from 'kuoluosaigai-bot-core'
 
 // StubSocket：不自动 open 的 ws 替身（沿用 botConnection.test.js 模式）——runner 测试
@@ -111,6 +112,7 @@ function makeRunner(opts = {}) {
     WebSocketImpl: StubSocket,
     fetchImpl,
     canRun: opts.canRun,
+    canResume: opts.canResume,
     spending: opts.spending,
     onLateUsage: opts.onLateUsage,
     onDiagnostic: opts.onDiagnostic,
@@ -144,6 +146,103 @@ function land(ctx, { online = 1, roomId = 'roomA', nick = 'ANON-7K2Q' } = {}) {
 }
 
 describe('createBotRunner', () => {
+  function metered(options = {}, overrides = {}) {
+    let ledger
+    const diagnostics = {}
+    const budget = { requests: 50, limit: 1, input: 2, output: 8, dailyLimit: 0.1, ...options }
+    const storage = {
+      readSpending: () => ledger,
+      writeSpending: (_id, value) => { ledger = structuredClone(value) },
+    }
+    let time = 0
+    const spending = createSpending(storage, 'b1', budget, () => time)
+    const ctx = makeRunner({
+      bot: { budget }, spending, sleepMode: 'auto', rng: always(0),
+      onDiagnostic: patch => Object.assign(diagnostics, patch),
+      fetchImpl: vi.fn(async () => llmOk('好', { prompt_tokens: 1000, completion_tokens: 1000 })),
+      ...overrides,
+    })
+    const advance = t => { time = t; ctx.setT(t) }
+    async function ask(socket) {
+      advance(time + 60000)
+      socket.emit(msgFrame({ text: 'Nova', id: 'm' + time, ts: time }))
+      await flush()
+    }
+    return { ...ctx, advance, ask, spending, storage, diagnostics }
+  }
+
+  it.each(['dailyLimit', 'monthlyLimit'])('blocks request eleven at exactly 10 × 0.01 for %s', async field => {
+    const ctx = metered({ dailyLimit: 1, [field]: 0.1 })
+    const socket = land(ctx)
+    for (let i = 0; i < 11; i++) await ctx.ask(socket)
+    expect(ctx.fetchImpl).toHaveBeenCalledTimes(10)
+    expect(ctx.spending.inspect().totals).toMatchObject({ today: 0.1, month: 0.1 })
+    expect(ctx.runner.getState().status).toBe('error')
+  })
+
+  it('keeps a failed reservation from reaching the provider', async () => {
+    const ctx = metered()
+    ctx.storage.writeSpending = () => { throw Error('quota') }
+    await ctx.ask(land(ctx))
+    expect(ctx.fetchImpl).not.toHaveBeenCalled()
+    expect(ctx.diagnostics.reasonCode).toBe('storage')
+  })
+
+  it('keeps a possibly billed timeout pending instead of retrying after a restart', async () => {
+    const ctx = metered({}, { fetchImpl: vi.fn(async () => { throw new Error('offline') }) })
+    await ctx.ask(land(ctx))
+    expect(ctx.fetchImpl).toHaveBeenCalledOnce()
+    expect(ctx.diagnostics.reasonCode).toBe('unsettled')
+    expect(ctx.spending.inspect().code).toBe('unsettled')
+  })
+
+  it('releases a rejected request before retry but never resets the attempt count', async () => {
+    const ctx = metered({}, { fetchImpl: vi.fn().mockResolvedValueOnce(httpError(503)).mockResolvedValue(llmOk('好')) })
+    await ctx.ask(land(ctx))
+    expect(ctx.fetchImpl).toHaveBeenCalledTimes(2)
+    expect(ctx.diagnostics.attempts).toBe(2)
+    expect(ctx.spending.inspect().reason).toBeUndefined()
+    ctx.runner.stop()
+  })
+
+  it('waits for both UTC limits, never replays paused messages and retains session caps', async () => {
+    const ctx = metered({ requests: 2, dailyLimit: 0.01, monthlyLimit: 0.01, autoResume: true })
+    const socket = land(ctx)
+    await ctx.ask(socket)
+    const feb = Date.UTC(1970, 1, 1)
+    expect(ctx.diagnostics).toMatchObject({ reasonCode: 'monthly', resumeAt: feb })
+    ctx.advance(86400000)
+    await ctx.ask(socket)
+    expect(ctx.fetchImpl).toHaveBeenCalledOnce()
+    ctx.advance(feb)
+    await vi.advanceTimersByTimeAsync(3600001)
+    expect(ctx.diagnostics.resumeAt).toBeNull()
+    expect(ctx.fetchImpl).toHaveBeenCalledOnce()
+    await ctx.ask(socket)
+    expect(ctx.fetchImpl).toHaveBeenCalledTimes(2)
+    expect(ctx.diagnostics.attempts).toBe(2)
+    ctx.advance(Date.UTC(1970, 2, 1))
+    await ctx.ask(socket)
+    expect(ctx.fetchImpl).toHaveBeenCalledTimes(2)
+    expect(ctx.diagnostics.reasonCode).toBe('session')
+  })
+
+  it('requires unchanged settings on wake and respects a manual stop', async () => {
+    for (const manual of [true, false]) {
+      const canResume = vi.fn(() => false)
+      const ctx = metered({ dailyLimit: 0.01, autoResume: true }, { canResume })
+      const socket = land(ctx)
+      await ctx.ask(socket)
+      expect(ctx.diagnostics.resumeAt).toBe(86400000)
+      if (manual) ctx.runner.stop()
+      ctx.advance(86400000)
+      await vi.advanceTimersByTimeAsync(3600001)
+      expect(canResume).toHaveBeenCalledTimes(manual ? 0 : 1)
+      expect(ctx.runner.getState().status).toBe(manual ? 'stopped' : 'error')
+      expect(ctx.fetchImpl).toHaveBeenCalledOnce()
+    }
+  })
+
   it('only confirmed bot lines enter peer history, without receipts or a second reaction', async () => {
     const ctx = makeRunner({ rng: always(0), sleepMode: 'auto' })
     const socket = land(ctx)

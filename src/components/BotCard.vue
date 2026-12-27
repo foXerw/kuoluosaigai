@@ -4,11 +4,13 @@
       <span class="bot-card__lamp" :class="`bot-card__lamp--${bot.rt.status}`" :title="statusLabel"></span>
       <span class="bot-card__name">{{ bot.name }}</span>
       <span class="bot-card__badge">BOT·{{ bot.name }}</span>
-      <span class="bot-card__state">{{ statusLabel }}</span>
-      <span v-if="bot.rt.otherTab" class="bot-card__tabhint">在另一标签运行中</span>
+      <span v-if="!bot.rt.otherTab" class="bot-card__state">{{ statusLabel }}</span>
+      <span v-if="bot.rt.otherTab" class="bot-card__tabhint">在另一标签运行中<span v-if="bot.rt.leaseSeconds"> · 若未续约，{{ bot.rt.leaseSeconds }} 秒后可接管</span></span>
     </header>
 
     <p v-if="bot.rt.error" class="bot-card__error">&gt; {{ bot.rt.error }}</p>
+    <p v-else-if="reason" class="bot-card__error" role="status">{{ reason }}</p>
+    <p v-if="resumeTime" class="bot-card__hint">暂停调用 · 预计 {{ resumeTime }} UTC 恢复</p>
 
     <div class="bot-card__meta">
       <label class="bot-card__room">
@@ -33,13 +35,14 @@
         <meter aria-label="每小时发言剩余额度" min="0" :max="hourlyCap" :value="hourLeft" :low="hourlyCap * 0.2" :optimum="hourlyCap"></meter></span>
     </div>
 
-    <p v-if="activeBudget" class="bot-card__hint">
+    <p v-if="activeBudget && uncertain" class="bot-card__hint">用量待核对，请检查服务商账单。</p>
+    <p v-else-if="activeBudget" class="bot-card__hint">
       估算费用 {{ cost }} / {{ activeBudget.limit }} · 每次启动最多 {{ activeBudget.requests }} 次请求
     </p>
-    <p v-if="activeBudget?.dailyLimit || activeBudget?.monthlyLimit" class="bot-card__hint">
+    <p v-if="!uncertain && (activeBudget?.dailyLimit || activeBudget?.monthlyLimit)" class="bot-card__hint">
       UTC 费用
-      <span v-if="activeBudget.dailyLimit"> · 今日 {{ bot.rt.spending?.today?.toFixed(5) ?? '—' }} / {{ activeBudget.dailyLimit }}</span>
-      <span v-if="activeBudget.monthlyLimit"> · 本月 {{ bot.rt.spending?.month?.toFixed(5) ?? '—' }} / {{ activeBudget.monthlyLimit }}</span>
+      <span v-if="activeBudget.dailyLimit"> · 今日 {{ displayAmount(bot.rt.spending?.today) }} / {{ activeBudget.dailyLimit }}</span>
+      <span v-if="activeBudget.monthlyLimit"> · 本月 {{ displayAmount(bot.rt.spending?.month) }} / {{ activeBudget.monthlyLimit }}</span>
     </p>
     <p v-if="budgetWarning" role="status" class="bot-card__hint">{{ budgetWarning }}</p>
     <p v-if="bot.rt.spendingError" class="bot-card__error">用量未能持久保存，请检查存储和服务商账单。</p>
@@ -49,6 +52,8 @@
       已请求 {{ bot.rt.attempts }} 次（含重试）
       <span v-if="bot.rt.lastLatencyMs != null"> · 最近成功耗时 {{ bot.rt.lastLatencyMs }} ms</span>
       <span v-if="bot.rt.lastErrorKind"> · 最近错误 {{ bot.rt.lastErrorKind }}</span>
+      <span v-if="bot.rt.consecutiveFailures"> · 连续失败 {{ bot.rt.consecutiveFailures }} 次</span>
+      <span v-if="utc(bot.rt.lastSuccessAt)"> · 最近成功 {{ utc(bot.rt.lastSuccessAt) }} UTC</span>
     </p>
     <footer class="bot-card__ops">
       <button class="bot-card__start" :disabled="startDisabled" @click="$emit('start')">▶ 启动</button>
@@ -82,7 +87,7 @@
     </div>
 
     <form v-if="editing" class="bot-card__edit" @submit.prevent="saveEdit">
-      <p v-if="running || bot.rt.otherTab" class="bot-card__hint">&gt; 运行中：实例持创建时快照，保存后需重启才生效。</p>
+      <p v-if="running || bot.rt.otherTab" class="bot-card__hint">&gt; 运行中：实例持创建时快照，保存后需重启才生效。切换本地服务商将停止旧实例。</p>
       <label>人格名 <input v-model="draft.name" class="bot-card__name-input" maxlength="12" /></label>
       <label>性格 <textarea v-model="draft.persona" class="bot-card__persona-input" rows="2"></textarea></label>
       <label>
@@ -110,6 +115,7 @@
           <label>请求次数上限（含重试）<input type="number" min="1" v-model.number="pricing.requests"></label>
           <label>每日费用上限（可选）<input type="number" min="0" step="any" v-model.number="pricing.dailyLimit"></label>
           <label>每月费用上限（可选）<input type="number" min="0" step="any" v-model.number="pricing.monthlyLimit"></label>
+          <label v-if="pricing.dailyLimit || pricing.monthlyLimit"><input type="checkbox" v-model="pricing.autoResume"> 周期额度重置后自动恢复（UTC，不重置单次运行额度）</label>
           <small>日、月额度按 UTC 结算，同一机器人重启后继续累计。请用同一币种。估算达到上限后阻止下次调用，末次可能超额。单次额度每次启动重新计算。</small>
         </template>
       </fieldset>
@@ -123,7 +129,7 @@
 // store 调用归 BotDeck（props 只有 {bot, providers}，不摸 store）。
 // 观战窗数据 = bot.bufferFrames()（store.getBuffer 的委托糖），rt.rev 是刷新信号；
 // B9：error 文案按 runner 契约永不含 key，卡片也只渲染 provider 的 name，不碰 apiKey。
-import { RHYTHM_DEFAULTS, estimatedCost, validBudget } from 'kuoluosaigai-bot-core'
+import { RHYTHM_DEFAULTS, estimatedCost, validBudget, sameBudget, nearLimit, reasonText } from 'kuoluosaigai-bot-core'
 
 const RUNNING_STATUSES = ['connecting', 'open', 'cooling'] // 本 tab 在跑（error 不算）
 const STATUS_LABELS = {
@@ -154,11 +160,18 @@ export default {
     }
   },
   computed: {
+    reason() { return reasonText(this.bot.rt.reasonCode) },
+    uncertain() {
+      return this.bot.rt.spendingError ||
+        ['unpriced', 'unsettled', 'storage', 'unknown-day', 'unknown-month'].includes(this.bot.rt.reasonCode)
+    },
+    resumeTime() { return this.utc(this.bot.rt.resumeAt) },
     normalizedPricing() {
       const prices = { ...this.pricing }
       for (const key of ['dailyLimit', 'monthlyLimit']) {
         if (prices[key] === '') delete prices[key]
       }
+      if (!prices.dailyLimit && !prices.monthlyLimit) delete prices.autoResume
       return prices
     },
     budgetValid() { return validBudget(this.normalizedPricing) },
@@ -167,11 +180,11 @@ export default {
     },
     budgetPending() {
       if (!this.showWatch) return this.bot.rt.budgetPending
-      return ['limit', 'requests', 'input', 'output', 'dailyLimit', 'monthlyLimit'].some(k => this.activeBudget?.[k] !== this.bot.budget?.[k])
+      return !sameBudget(this.activeBudget, this.bot.budget)
     },
     budgetWarning() {
       const budget = this.activeBudget
-      if (!budget) return ''
+      if (!budget || this.uncertain || this.reason) return ''
       const { spending, attempts, session } = this.bot.rt
       const caps = [
         ['本月费用', spending?.month, budget.monthlyLimit],
@@ -181,14 +194,15 @@ export default {
       ]
       const reached = caps.find(([, used, limit]) => used >= limit)
       if (reached) return reached[0] + '已达上限，下一次请求将被阻止。'
-      const near = caps.find(([, used, limit]) => used >= limit * 0.8)
+      const near = caps.find(([, used, limit]) => nearLimit(used, limit))
       return near ? near[0] + '已使用至少 80%，请留意剩余额度。' : ''
     },
-    cost() { return estimatedCost(this.activeBudget, this.bot.rt.session).toFixed(5) },
+    cost() { return this.displayAmount(estimatedCost(this.activeBudget, this.bot.rt.session)) },
     running() {
       return RUNNING_STATUSES.includes(this.bot.rt.status)
     },
     statusLabel() {
+      if (this.resumeTime) return 'PAUSED'
       return STATUS_LABELS[this.bot.rt.status] || this.bot.rt.status
     },
     currentRoom() {
@@ -216,6 +230,14 @@ export default {
     },
   },
   methods: {
+    utc(time) {
+      return Number.isFinite(time) && Math.abs(time) <= 8.64e15
+        ? new Date(time).toISOString().slice(0, 16).replace('T', ' ') : ''
+    },
+    displayAmount(value) {
+      if (!Number.isFinite(value)) return '—'
+      return Number(value.toFixed(5)) === value ? value.toFixed(5) : String(value)
+    },
     askRemove() {
       this.confirming = true
       this.$nextTick(() => this.$refs.cancelButton?.focus())

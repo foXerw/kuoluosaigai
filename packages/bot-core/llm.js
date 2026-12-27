@@ -68,7 +68,7 @@ async function parseResponse(res) {
 }
 
 /** 单次请求：AbortController 控超时；fetch 抛出时 AbortError→timeout、其余→network。 */
-async function requestOnce({ fetchImpl, url, headers, body, timeoutMs }) {
+async function requestOnce({ fetchImpl, url, headers, body, timeoutMs, onRejected }) {
   const ac = new AbortController()
   const timer = setTimeout(() => ac.abort(), timeoutMs)
   try {
@@ -79,6 +79,9 @@ async function requestOnce({ fetchImpl, url, headers, body, timeoutMs }) {
       if (err && err.name === 'AbortError') throw new LlmError('timeout', `${timeoutMs}ms`)
       throw new LlmError('network', err && err.name ? String(err.name) : 'unknown')
     }
+    // Only an explicit negative HTTP response releases the reservation.
+    // A lost response may still be billed.
+    if (!res.ok && res.status >= 400) onRejected?.()
     return await parseResponse(res)
   } finally {
     clearTimeout(timer) // 成功/失败都撤定时器，不留悬挂 timer
@@ -98,6 +101,7 @@ export async function chatCompletion({
   timeoutMs = 30000,
   retryDelayMs = 1000,
   beforeRequest,
+  onRejected,
   fetchImpl = globalThis.fetch,
   sleep = defaultSleep,
 }) {
@@ -112,7 +116,7 @@ export async function chatCompletion({
     if (attempt > 0) await sleep(retryDelayMs)
     beforeRequest?.()
     try {
-      return await requestOnce({ fetchImpl, url, headers, body, timeoutMs })
+      return await requestOnce({ fetchImpl, url, headers, body, timeoutMs, onRejected })
     } catch (err) {
       const llmError =
         err instanceof LlmError ? err : new LlmError('network', err && err.name ? String(err.name) : 'unknown')

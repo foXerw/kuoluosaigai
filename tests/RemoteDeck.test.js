@@ -52,6 +52,12 @@ describe('RemoteDeck', () => {
     expect(card.text()).toContain('重新启动后生效')
     expect(panel({ hourlyCap: 0 }).text()).toContain('仅响应点名')
     expect(panel(undefined).text()).toContain('小时额度未知')
+    const unknown = panel({ budget: { input: 2, output: 8, limit: 1, requests: 10 },
+      reasonCode: 'unknown-month', spending: { today: 0, month: 0 } })
+    expect(unknown.text()).toContain('本月有调用缺少用量')
+    expect(unknown.text()).not.toContain('0.00000')
+    expect(panel({ reasonCode: 'daily', resumeAt: Date.parse('2026-01-08') }).text()).toContain('2026-01-08 00:00 UTC')
+    expect(panel({ reasonCode: 'arbitrary secret' }).text()).not.toContain('arbitrary secret')
   })
 
   it('无设备：显示配对表单；提交调用 pair，且没有 key 输入框', async () => {

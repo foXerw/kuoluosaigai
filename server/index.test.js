@@ -57,6 +57,28 @@ describe('chat server', () => {
     return server
   }
 
+  it('rejects upgrades during retirement, drains chat and device sockets and closes once', async () => {
+    await boot()
+    const peers = await Promise.all([connect(), connect('/device'), connect()])
+    const codes = peers.map(({ ws }) => new Promise(resolve => ws.once('close', resolve)))
+    const draining = server.drain()
+    expect(server.drain()).toBe(draining)
+    const status = new Promise((resolve, reject) => {
+      const ws = new WebSocket(url)
+      ws.on('open', () => { ws.close(); reject(Error('late upgrade')) })
+      ws.on('unexpected-response', (_req, response) => {
+        response.resume()
+        resolve(response.statusCode)
+      })
+      ws.on('error', reject)
+    })
+    const ready = await fetch(url.replace(/^ws:/, 'http:') + '/readyz')
+    expect(ready.status).toBe(503)
+    expect(await status).toBe(503)
+    expect(await Promise.all(codes)).toEqual([1012, 1012, 1012])
+    await draining
+  })
+
   // 发 join 帧并等待该连接的直接回执（joined 或 join-error）
   async function joinRoom(conn, roomId) {
     conn.ws.send(JSON.stringify({ type: 'join', roomId }))

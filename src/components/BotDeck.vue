@@ -222,22 +222,30 @@ export default {
   mounted() {
     // 终审 #8：spec §7「打开时 + storage 事件时检查」——面板关着时错过他 tab 的
     // storage 事件（如他 tab 已停），挂载即重查一次，过期 otherTab 不会永挂禁启动钮
-    this.store.refreshLeases()
+    this.checkExpiry()
     this._onKey = (e) => {
       if (e.key === 'Escape') this.$emit('close')
     }
     this._onStorage = (e) => {
       if (e.key !== LEASE_KEY) return
-      this.store.refreshLeases()
+      this.checkExpiry()
     }
     window.addEventListener('keydown', this._onKey)
     window.addEventListener('storage', this._onStorage)
   },
   beforeUnmount() {
+    clearTimeout(this._leaseTimer)
     window.removeEventListener('keydown', this._onKey)
     window.removeEventListener('storage', this._onStorage)
   },
   methods: {
+    checkExpiry() {
+      clearTimeout(this._leaseTimer)
+      this.store.refreshLeases()
+      if (this.store.bots.some(bot => bot.rt.otherTab)) {
+        this._leaseTimer = setTimeout(this.checkExpiry, 1000)
+      }
+    },
     openRemote(deviceId) {
       this.deckMode = 'remote'
       if (this.remote) this.remote.select(deviceId)
@@ -253,15 +261,15 @@ export default {
       this.store.addProvider({ id: localId('provider'), name, baseUrl, apiKey: this.prov.apiKey })
       this.prov = { name: '', baseUrl: '', apiKey: '' } // key 输入即清（不回显残留）
     },
-    // 终审 #9：provider 删除入口——store.removeProvider 无引用守卫（历史语义保持），
+    // 同时检查编辑中的引用和持有页实际使用的服务商。
     // 拦截放 UI 层：被 bot 引用时拒删并提示，防止 bot 静默悬空 providerId
     removeProvider(id) {
       if (this.store.bots.some((b) => b.providerId === id)) {
         this.provError = '该 provider 正被 bot 引用——请先调整 bot 的 Provider 或删除对应 bot'
         return
       }
-      this.provError = ''
-      this.store.removeProvider(id)
+      this.provError = this.store.removeProvider(id) === false
+        ? '运行实例仍在使用此服务商，请先请求停止，等另一页释放后再删除。' : ''
     },
     submitBot() {
       if (this.atMax) return

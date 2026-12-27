@@ -95,13 +95,13 @@ export function createTabLease({
    *   sleep(RECHECK_MS) 后复查：holder 仍为本 tab→ true，被抢 → false；
    * - 存储读写故障 → true（互斥降级不阻断）。
    */
-  async function acquire(botId) {
+  async function acquire(botId, providerId) {
     const table = readTable()
     if (table === null) return true
     const holder = table[botId]
     if (holder && holder.tabId !== tabId && isFresh(holder)) return false
 
-    table[botId] = { tabId, ts: now() }
+    table[botId] = { tabId, ts: now(), ...(providerId ? { providerId } : {}) }
     if (!writeTable(table)) return true
 
     await sleep(RECHECK_MS)
@@ -178,6 +178,13 @@ export function createTabLease({
     owns,
     requestStop,
     isHeldElsewhere,
+    remaining(id) {
+      const entry = readTable()?.[id]
+      return isFresh(entry) && entry.tabId !== tabId ? Math.max(0, entry.ts + STALE_MS - now()) : 0
+    },
+    providerInUse(id) {
+      return Object.values(readTable() || {}).some(entry => entry?.providerId === id && isFresh(entry))
+    },
     get degraded() {
       return degraded
     },

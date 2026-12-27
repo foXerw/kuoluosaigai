@@ -37,7 +37,7 @@
       <button v-if="!atBottom" class="chat__latest" @click="scrollToBottom">
         ↓ 回到最新<span v-if="unreadBelow"> · {{ unreadBelow > 99 ? '99+' : unreadBelow }} 条新消息</span>
       </button>
-      <p v-if="status !== 'open' && error" class="chat__err">{{ error.startsWith('入房') ? error : `连接失败（${error}），正在重试` }}</p>
+      <p v-if="status !== 'open' && error" class="chat__err">{{ error.startsWith('入房') || error.startsWith('服务切换') ? error : `连接失败（${error}），正在重试` }}</p>
       <div v-if="roomError" class="chat__delivery" role="alert">
         <span>{{ roomError === 'ROOM FULL' ? '房间已满' : roomError === 'NO SUCH ROOM' ? '房间不存在' : '暂时无法入房' }} · {{ roomError }}</span>
         <button type="button" @click="retryJoin">重新加入</button>
@@ -564,5 +564,10 @@ export default {
 @media (max-width: 370px) {
   .chat__top { gap: 6px; padding-inline: 8px; letter-spacing: 0; }
   .chat__btn { padding-inline: 4px; letter-spacing: 0; }
+}
+@media (pointer: coarse), (max-width: 600px) {
+  .chat__top button, .chat__alone button, .chat__input button, .chat__delivery button, .chat__latest, .chat__input input { min-height: 44px; min-width: 44px; box-sizing: border-box; }
+  .chat__top { flex-wrap: wrap; }
+  .chat__alone { max-height: 34dvh; overflow-y: auto; }
 }
 </style>

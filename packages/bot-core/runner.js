@@ -1,4 +1,4 @@
-import { validBudget, estimatedCost } from './budget.js'
+import { validBudget, estimatedCost, reasonText } from './budget.js'
 // BotRunner（Task 7 / spec §8.3、§9）：单 bot 编排器——把 connection/buffer/rhythm/
 // prompt/llm 串成完整发言管道：入站帧处置 → 决策 → 延迟 → LLM → 发送 → 记账上报。
 // Task 8（store）经 onState/onEvent 消费本模块，不直接触碰内部。
@@ -98,6 +98,7 @@ export function createBotRunner({
   WebSocketImpl,
   fetchImpl = globalThis.fetch,
   canRun = () => true,
+  canResume = () => true,
   onLateUsage,
   spending,
   onDiagnostic,
@@ -130,21 +131,73 @@ export function createBotRunner({
   let session = { promptTokens: 0, completionTokens: 0, messages: 0 }
   let hourCount = 0
   let requests = 0
+  let failures = 0
   const budget = bot.budget
   let unpriced = false
+  const periodic = !!(budget?.dailyLimit || budget?.monthlyLimit)
+  let resumeAt = null
+  let resumeTimer = null
+
+  function sessionGuard() {
+    if (unpriced) return 'unpriced'
+    return budget && (!validBudget(budget) || requests >= budget.requests ||
+      estimatedCost(budget, session) >= budget.limit) ? 'session' : null
+  }
+
+  function checkPeriod(state) {
+    if (!state?.reason) {
+      if (state?.totals) onDiagnostic?.({ spending: state.totals, reasonCode: null, resumeAt: null })
+      return true
+    }
+    const { code, reason, resetAt, totals } = state
+    if (budget.autoResume && (code === 'daily' || code === 'monthly') && resetAt > now() && !sessionGuard()) {
+      // Stay in the room and retain the session counters. Never queue a
+      // reply while paused. Bound the timer to avoid 32-bit month overflow.
+      pendingJob = null
+      resumeAt = resetAt
+      onDiagnostic?.({ reasonCode: code, resumeAt, spending: totals })
+      onEvent?.('warn', { reason: reasonText(code), resumeAt })
+      clearTimeout(resumeTimer)
+      resumeTimer = setTimeout(wake, Math.min(resetAt - now(), 3600000))
+    } else {
+      if (code === 'storage') onDiagnostic?.({ spendingError: true })
+      stop(reason, true, code || 'storage')
+    }
+    return false
+  }
+
+  function wake() {
+    if (!started || !resumeAt) return
+    if (now() < resumeAt) {
+      resumeTimer = setTimeout(wake, Math.min(resumeAt - now(), 3600000))
+      return
+    }
+    resumeAt = null
+    if (!canRun()) return
+    if (!canResume()) return stop(reasonText('config'), true, 'config')
+    const blocked = sessionGuard()
+    if (blocked) return stop(reasonText(blocked), true, blocked)
+    checkPeriod(spending.inspect())
+  }
+
+  function paused() {
+    if (resumeAt && now() >= resumeAt) {
+      clearTimeout(resumeTimer)
+      wake()
+    }
+    return !!resumeAt || !started
+  }
+
   function checkBudget() {
-    if (budget && (!validBudget(budget) || unpriced || requests >= budget.requests ||
-      estimatedCost(budget, session) >= budget.limit)) {
-      stop(unpriced ? '缺少用量，预算保护已暂停调用' : '本次运行的费用或请求额度已用完，请检查预算', true)
+    const blocked = sessionGuard()
+    if (blocked) {
+      stop(reasonText(blocked), true, blocked)
       throw new Error('Budget guard')
     }
-    if (budget?.dailyLimit || budget?.monthlyLimit) {
-      const limit = spending?.inspect()
-      if (!limit || limit.reason) {
-        stop(limit?.reason || '未配置跨重启用量存储，已暂停调用', true)
-        throw new Error('Period budget guard')
-      }
-      onDiagnostic?.({ spending: limit.totals })
+    if (periodic) {
+      const state = spending?.reserve?.() ||
+        { reason: reasonText('storage'), code: 'storage' }
+      if (!checkPeriod(state)) throw new Error('Period budget guard')
     }
     requests++
     onDiagnostic?.({ attempts: requests })
@@ -164,6 +217,12 @@ export function createBotRunner({
       ...session,
       promptTokens: session.promptTokens + promptTokens,
       completionTokens: session.completionTokens + completionTokens,
+    }
+    if (periodic && !totals) onDiagnostic?.({ reasonCode: 'storage' })
+    else if (unpriced) onDiagnostic?.({ reasonCode: 'unpriced' })
+    else if (periodic && budget.autoResume && totals) {
+      const state = spending.inspect()
+      if (state.resetAt && !sessionGuard()) checkPeriod(state)
     }
     patch({ session: { ...session } })
   }
@@ -190,7 +249,7 @@ export function createBotRunner({
       if (!started || joined) return
       if (joinErrors >= JOIN_RETRY_MAX) {
         onEvent?.('warn', { reason: 'JOIN TIMEOUT' })
-        stop('JOIN TIMEOUT', true)
+        stop('JOIN TIMEOUT', true, 'room')
         return
       }
       joinErrors++
@@ -306,7 +365,7 @@ export function createBotRunner({
     const text = frame.reason === 'rate' ? 'SLOW DOWN' : frame.reason === 'full' ? 'ROOM FULL' : 'NO SUCH ROOM'
     if (joinErrors >= JOIN_RETRY_MAX) {
       onEvent?.('warn', { reason: text }) // Q7：重试耗尽降级停用，报因先于 stopped
-      stop(text, true)
+      stop(text, true, 'room')
       return
     }
     joinErrors += 1
@@ -358,6 +417,7 @@ export function createBotRunner({
 
   // —— 单发言队列：speaking 布尔 + pendingJob 至多 1 ——
   function kick(job) {
+    if (paused()) return
     if (speaking) {
       if (pendingJob === null) pendingJob = job // 槽已占：新命中直接丢弃，不排多条
       return
@@ -386,6 +446,7 @@ export function createBotRunner({
       let requestedAt
       try {
         res = await chatCompletion({
+          onRejected: () => spending?.cancel?.(),
           beforeRequest() {
             if (!started || epoch !== roomEpoch || rhythm.cooldownRemaining() || !canRun()) throw new Error('Cancelled')
             checkBudget()
@@ -422,16 +483,19 @@ export function createBotRunner({
         if (err instanceof LlmError && err.usage) accountCompletion(err.usage)
         if (!started) return
         if (err instanceof LlmError) {
-          onDiagnostic?.({ lastErrorKind: err.kind })
+          onDiagnostic?.({ lastErrorKind: err.kind, consecutiveFailures: ++failures })
           const isFatal = err.kind === 'auth'
           onEvent?.('error', { kind: err.kind, message: redact(err.message), fatal: isFatal })
-          if (isFatal) stop('TOKEN 失效', true)
+          if (isFatal) stop('TOKEN 失效', true, 'auth')
         }
         return
       }
       accountCompletion(res)
       if (!started) return
-      onDiagnostic?.({ lastLatencyMs: Math.max(0, now() - requestedAt), lastErrorKind: null })
+      failures = 0
+      const completed = now()
+      onDiagnostic?.({ lastLatencyMs: Math.max(0, completed - requestedAt), lastErrorKind: null,
+        lastSuccessAt: completed, consecutiveFailures: 0 })
       if (epoch !== roomEpoch) return
 
       let segments
@@ -509,7 +573,7 @@ export function createBotRunner({
       pendingJob = null
       // 终审 #5：spec §7 最小间隔约束实际发送时刻——距上条发送 < minGapMs 时
       // 直接丢弃排队 job（风暴场景下 think+LLM 只要 3~5s，立即消费会击穿 8s 底线）
-      if (next && started && (lastSentAt === null || now() - lastSentAt >= RHYTHM_DEFAULTS.minGapMs)) {
+      if (next && started && !paused() && (lastSentAt === null || now() - lastSentAt >= RHYTHM_DEFAULTS.minGapMs)) {
         void runJob(next).catch(() => {}) // 串行消费 pending；停机/间隔未足后丢弃。终审 #6 兜底异常
       }
     }
@@ -560,7 +624,7 @@ export function createBotRunner({
         rateStreak += 1
         if (rateStreak >= RATE_STOP_AT) {
           onEvent?.('warn', { reason: 'SLOW DOWN' }) // Q7：限流三连降级停用，报因先于 stopped
-          stop('SLOW DOWN', true)
+          stop('SLOW DOWN', true, 'rate')
           return
         }
         pushStatus()
@@ -606,6 +670,7 @@ export function createBotRunner({
       fatal = true
       errorText = redact(`配置缺失：${missing.join('、')}`)
       emittedStatus = 'error'
+      onDiagnostic?.({ reasonCode: 'config' })
       patch({ status: 'error', error: errorText })
       onEvent?.('stopped', errorText)
       return
@@ -615,6 +680,11 @@ export function createBotRunner({
     errorText = null
     rateStreak = 0
     joinErrors = 0
+    if (periodic) {
+      const state = spending?.inspect()
+      if (state?.code) checkPeriod(state)
+      if (!started) return
+    }
     // R24（Task 3b）：每 bot 小时预算透传——配了有限 hourlyBudget 才浅覆盖 rhythm 的
     // hourlyCap；未配（快照里是 null——deck 的 pick 把 undefined 映射成 null，R17）
     // 连 params 键都不出现 → 缺省 30。Number.isFinite 判别天然分流 null 与 0
@@ -634,10 +704,16 @@ export function createBotRunner({
     pushStatus()
   }
 
-  function stop(reason, isFatal = false) {
+  function stop(reason, isFatal = false, reasonCode = null) {
     if (!started) return
     started = false
     fatal = isFatal
+    clearTimeout(resumeTimer)
+    resumeAt = null
+    onDiagnostic?.({ reasonCode, resumeAt: null })
+    if (isFatal && reasonText(reasonCode) && !['auth', 'room', 'rate'].includes(reasonCode)) {
+      onEvent?.('warn', { reason: reasonText(reasonCode) })
+    }
     clearTimeout(coolingTimer)
     joined = false
     clearAdmission()
@@ -680,7 +756,7 @@ export function createBotRunner({
    * transport open && rhythm B21 门禁。不掷骰（settle 惰性 AFK 结算除外）。
    */
   function idleEligible() {
-    if (!started || !rhythm) return false
+    if (!started || !rhythm || paused()) return false
     return joined && transport === 'open' && rhythm.canInitiateIdle()
   }
 

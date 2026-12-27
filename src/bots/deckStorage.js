@@ -150,7 +150,14 @@ export function createDeckStorage(storage, setFlag, locks) {
         sameRows(baseline.providers, disk.providers, equal)) || conflict()
     },
     isPresent(id) {
-      return current(disk => disk.bots.some(b => b.id === id))
+      return current(disk => {
+        const bot = baseline.bots.find(b => b.id === id)
+        if (!bot || !disk.bots.some(b => b.id === id && b.providerId === bot.providerId)) return false
+        const match = p => p.id === bot.providerId
+        const active = baseline.providers.find(match)
+        const saved = disk.providers.find(match)
+        return active?.baseUrl === saved?.baseUrl && active?.apiKey === saved?.apiKey
+      })
     },
     canStart(id) {
       if (pending) return false

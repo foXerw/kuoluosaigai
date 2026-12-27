@@ -113,8 +113,8 @@ function botLine(bot, index, taken) {
   if (hourlyBudget !== null) parts.push(hourlyBudget)
   if (bot.budget != null) {
     if (!validBudget(bot.budget)) throw new TypeError('预算无效，请先检查费用上限、单价和请求次数。')
-    const { limit, input, output, requests, dailyLimit, monthlyLimit } = bot.budget
-    parts.push('budget: ' + JSON.stringify({ limit, input, output, requests, dailyLimit, monthlyLimit }))
+    const { limit, input, output, requests, dailyLimit, monthlyLimit, autoResume } = bot.budget
+    parts.push('budget: ' + JSON.stringify({ limit, input, output, requests, dailyLimit, monthlyLimit, autoResume }))
   }
   const rawPrompt = typeof bot.rawPrompt === 'string' && bot.rawPrompt !== '' ? bot.rawPrompt : null
   if (rawPrompt !== null) parts.push('rawPrompt: ' + q(rawPrompt))

@@ -137,9 +137,11 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
     }, ROOM_ACK_MS)
   }
 
-  function scheduleRetry() {
+  function scheduleRetry(restarting = false) {
     clearTimeout(retryTimer)
-    const delay = BACKOFF[Math.min(retries, BACKOFF.length - 1)]
+    const delay = restarting && !retries
+      ? 180 + Math.floor(Math.random() * 420)
+      : BACKOFF[Math.min(retries, BACKOFF.length - 1)]
     retries += 1
     retryTimer = setTimeout(openSocket, delay)
   }
@@ -358,8 +360,8 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
     error.value = null
     const stored = readStoredNick()
     const fullUrl = stored ? `${url}${url.includes('?') ? '&' : '?'}nick=${encodeURIComponent(stored)}` : url
-    // 关键诊断：确认连的是 ws(s)://<真实主机> 还是 ws://localhost（后者说明 .env.local 被误打进生产包）
-    console.info('[ws] connecting', fullUrl)
+    // The endpoint may include a temporary token and a nickname. Keep both out of logs.
+    console.info('[ws] connecting')
     try {
       ws = new WebSocket(fullUrl)
     } catch {
@@ -401,10 +403,10 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
       ws = null
       if (closedByUser) return
       const code = ev && typeof ev.code === 'number' ? ev.code : null
-      error.value = code ? `close ${code}` : 'close'
+      error.value = code === 1012 ? '服务切换中，正在重新入房' : code ? `close ${code}` : 'close'
       // 1006=异常断开（代理/防火墙拦截 WebSocket 升级的典型表现）；1005=无状态码
-      console.warn(`[ws] closed (${code ?? 'no code'}) — 目标 ${url}；1006 通常意味着代理/防火墙拦截了升级`)
-      scheduleRetry()
+      if (code !== 1012) console.warn(`[ws] closed (${code ?? 'no code'}) — 1006 通常意味着代理/防火墙拦截了升级`)
+      scheduleRetry(code === 1012)
     }
     ws.onerror = () => {
       if (ws !== sock) return

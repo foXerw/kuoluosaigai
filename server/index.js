@@ -116,7 +116,11 @@ export function createServer(opts = {}) {
   // historyRespMax 200 × MAX_LEN 280 的 CJK history-res 上线 ≈184KB（UTF-8）再含信封；
   // 同时把 ws 默认 100MiB 的杀伤面（单条超大帧强制 ~100MiB 接收缓冲 + JSON.parse）收紧 400 倍。
   // 浏览器和内置机器人通过 historyReply 额外按 UTF-8 字节限制实际响应帧。
-  const wss = new WebSocketServer({ server: httpServer, maxPayload: 256 * 1024 })
+  const wss = new WebSocketServer({
+    server: httpServer,
+    maxPayload: 256 * 1024,
+    verifyClient: (_info, accept) => accept(ready, 503, 'Server draining'),
+  })
   const registry = createRegistry(roomsFile)
   // P3 设备通道：/device 路径专用；与参与者协议完全隔离（不占房、不计在线、不进历史）。
   const deviceStore = createDeviceStore({
@@ -518,6 +522,46 @@ export function createServer(opts = {}) {
   // 保活心跳：每 HEARTBEAT_MS 扫描，无 pong 回应的死链被 terminate（触发 close → 清理 clients/rooms）
   const heartbeat = setInterval(() => sweepClients(wss.clients), HEARTBEAT_MS)
 
+  // The gateway has switched to the ready slot before retiring this process.
+  // Drain both chat and device sockets through their normal close handlers.
+  let closing
+  function shutdown(drain) {
+    if (closing) return closing
+    ready = false
+    clearInterval(heartbeat)
+    closing = new Promise(resolve => {
+      const sockets = [...wss.clients]
+      const batches = drain ? Math.min(8, sockets.length) : 1
+      for (let batch = 0; batch < batches; batch++) {
+        const retire = () => {
+          for (let i = batch; i < sockets.length; i += batches) {
+            const ws = sockets[i]
+            if (drain) ws.close(1012, 'service restart')
+            else ws.close()
+          }
+        }
+        if (batch === 0) retire()
+        else setTimeout(retire, batch * 80)
+      }
+      // A suspended tab must not keep a retired worker alive indefinitely.
+      const deadline = setTimeout(() => {
+        for (const ws of wss.clients) ws.terminate()
+        httpServer.closeAllConnections()
+      }, 1200)
+      function finish() {
+        wss.close(() => {
+          httpServer.close(() => {
+            clearTimeout(deadline)
+            resolve()
+          })
+        })
+      }
+      if (drain && sockets.length) setTimeout(finish, batches * 80)
+      else finish()
+    })
+    return closing
+  }
+
   return {
     start(port = 0, host) {
       return new Promise((resolve) => {
@@ -527,24 +571,7 @@ export function createServer(opts = {}) {
         })
       })
     },
-    close() {
-      return new Promise((resolve) => {
-        ready = false
-        clearInterval(heartbeat)
-        // 参与者与设备连接都在 wss.clients：设备连接不在 clients Map 里，必须单独遍历。
-        for (const ws of wss.clients) {
-          relay.onClose(ws) // 对参与者是无害空操作（relay 只认识设备连接）
-          try {
-            ws.close()
-          } catch (e) {
-            /* 已关闭的连接忽略 */
-          }
-        }
-        clients.clear()
-        rooms.clear()
-        byConnId.clear()
-        wss.close(() => httpServer.close(() => resolve()))
-      })
-    },
+    drain: () => shutdown(true),
+    close: () => shutdown(false),
   }
 }

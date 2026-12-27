@@ -904,6 +904,29 @@ describe('shared browser storage', () => {
     return { deck, runs }
   }
 
+  it('retires a provider snapshot before deletion and guards same-page changes too', async () => {
+    const storage = makeMemStorage()
+    const a = open(storage, 'A')
+    for (const id of ['p1', 'p2']) a.deck.addProvider({ id, apiKey: id, baseUrl: 'https://example.invalid/' + id })
+    a.deck.addBot({ ...CFG, id: 'one' })
+    const b = open(storage, 'B')
+    await a.deck.startBot('one')
+    b.deck.updateBot('one', { providerId: 'p2' })
+    expect(b.deck.removeProvider('p1')).toBe(false)
+    expect(a.runs[0].canRun()).toBe(false)
+    expect(a.runs[0].stop).toHaveBeenCalledOnce()
+    expect(b.deck.removeProvider('p1')).toBe(true)
+    await b.deck.startBot('one')
+    expect(b.runs[0].provider.apiKey).toBe('p2')
+    b.deck.updateProvider('p2', { apiKey: 'rotated' })
+    expect(b.runs[0].canRun()).toBe(false)
+    await b.deck.startBot('one')
+    b.deck.updateBot('one', { providerId: null })
+    expect(b.runs[1].stop).toHaveBeenCalledOnce()
+    a.deck.dispose()
+    b.deck.dispose()
+  })
+
   it('leaves a newer configuration untouched on idle pagehide and merges independent edits', () => {
     const storage = makeMemStorage()
     const a = open(storage, 'A').deck

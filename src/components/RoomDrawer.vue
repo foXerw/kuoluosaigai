@@ -411,4 +411,7 @@ button.drawer__name { border: 0; padding: 4px 0; }
 .drawer__new:hover {
   background: #0a0e0a;
 }
+@media (pointer: coarse), (max-width: 600px) {
+  .drawer button, .drawer__field { min-height: 44px; min-width: 44px; box-sizing: border-box; }
+}
 </style>

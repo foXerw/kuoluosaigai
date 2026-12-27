@@ -143,7 +143,7 @@ export function createFileStateStore({ dir, fileName = 'state.json' }) {
     const target = spendingFile(id)
     const tmp = target + '.tmp'
     try {
-      fs.writeFileSync(tmp, JSON.stringify(totals), { mode: 0o600 })
+      fs.writeFileSync(tmp, JSON.stringify(totals), { mode: 0o600, flush: true })
       fs.renameSync(tmp, target)
     } finally {
       fs.rmSync(tmp, { force: true })

@@ -42,6 +42,7 @@
 
 import { createIdleScheduler, RHYTHM_DEFAULTS } from './rhythm.js'
 import { createSpending } from './spending.js'
+import { sameBudget } from './budget.js'
 import { createBotRunner } from './runner.js'
 import { createGate, createHourAccountor, parseClock } from './schedule.js'
 import { HEARTBEAT_MS } from './timing.js'
@@ -263,6 +264,9 @@ export function createDeck({
     updateProvider(id, patch = {}) {
       const p = store.providers.find((x) => x.id === id)
       if (!p) return false
+      if (storage.isPresent && ['apiKey', 'baseUrl'].some(k => k in patch && patch[k] !== p[k])) {
+        for (const bot of store.bots) if (bot.providerId === id) stopBotInternal(bot.id)
+      }
       for (const k of ['name', 'baseUrl', 'apiKey']) {
         if (k in patch) p[k] = String(patch[k] ?? '')
       }
@@ -270,6 +274,7 @@ export function createDeck({
       return true
     },
     removeProvider(id) {
+      if (storage.isPresent && (store.bots.some(bot => bot.providerId === id) || lease.providerInUse?.(id))) return false
       const i = store.providers.findIndex((x) => x.id === id)
       if (i === -1) return false
       store.providers.splice(i, 1)
@@ -288,6 +293,9 @@ export function createDeck({
     updateBot(id, patch = {}) {
       const item = findBot(id)
       if (!item) return false
+      // Browser provider changes invalidate both the credential snapshot and
+      // any pending acquisition. Daemon reload has a separate restart policy.
+      if (storage.isPresent && 'providerId' in patch && item.providerId !== patch.providerId) stopBotInternal(id)
       for (const k of BOT_CFG_KEYS) {
         if (k === 'id' || !(k in patch)) continue
         let v = patch[k]
@@ -348,7 +356,7 @@ export function createDeck({
       rt.otherTab = false
       rt.error = null // null-as-absent 只作用于 runner patch 合并；store 主动复位
       rt.status = 'connecting' // 终审 #3 双保险：acquire 窗口期即禁用启动钮，失败路径回滚
-      const ok = await lease.acquire(id)
+      const ok = await lease.acquire(id, item.providerId)
       // acquire 的 await 窗口内 removeBot/stopBot/dispose 插队 → 意图作废；
       // 已取得的租约必须归还，否则本 bot 被幽灵持有着 60s 谁都起不来（审查轮 1 #3）。
       // 终审 #3：区分「被顶掉」与「被撤销」——intent 槽仍挂着更新 token 说明胜出尝试
@@ -401,7 +409,11 @@ export function createDeck({
       rt.activeHourlyCap = item.hourlyBudget ?? RHYTHM_DEFAULTS.hourlyCap
       rt.attempts = 0
       rt.lastLatencyMs = null
+      rt.lastSuccessAt = null
+      rt.consecutiveFailures = 0
       rt.lastErrorKind = null
+      rt.reasonCode = null
+      rt.resumeAt = null
       runners.set(id, runner)
       running.add(id)
       // rt.status 已在 acquire 前置为 connecting（终审 #3 双保险），胜者直接续用
@@ -451,6 +463,7 @@ export function createDeck({
       for (const item of store.bots) {
         if (running.has(item.id) && checkOwnership(item.id)) continue
         item.rt.otherTab = lease.isHeldElsewhere(item.id)
+        item.rt.leaseSeconds = Math.ceil((lease.remaining?.(item.id) || 0) / 1000)
         if (!item.rt.otherTab) item.rt.stopRequested = false
       }
     },
@@ -540,6 +553,8 @@ export function createDeck({
     if (item) {
       item.rt.status = 'stopped'
       item.rt.error = null
+      item.rt.reasonCode = null
+      item.rt.resumeAt = null
       item.rt.otherTab = false
     }
     pruneSchedulers()
@@ -690,6 +705,9 @@ export function createDeck({
   }
 
   function makeRunnerOpts(item) {
+    const budget = item.budget ? { ...item.budget } : null
+    const model = item.model
+    const providerId = item.providerId
     const provider = store.providers.find((p) => p.id === item.providerId) || {}
     return {
       bot: pick(item, BOT_CFG_KEYS), // 纯配置快照（rt 不进 runner）
@@ -702,7 +720,10 @@ export function createDeck({
       WebSocketImpl: deps.WebSocketImpl,
       sleep: deps.sleep,
       canRun: () => checkOwnership(item.id),
-      spending: storage.readSpending ? createSpending(storage, item.id, item.budget, now) : null,
+      canResume: () => sameBudget(budget, item.budget) && model === item.model && providerId === item.providerId &&
+        item.rt.activeHourlyCap === (item.hourlyBudget ?? RHYTHM_DEFAULTS.hourlyCap) &&
+        (!storage.canStart || storage.canStart(item.id)),
+      spending: storage.readSpending ? createSpending(storage, item.id, budget, now) : null,
       onDiagnostic: patch => Object.assign(item.rt, patch),
       // 一个 runner 对应一次启动。迟到响应不再向当前会话发布状态。
       onLateUsage: ({ promptTokens, completionTokens }) => {

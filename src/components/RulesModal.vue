@@ -109,4 +109,7 @@ export default {
   opacity: 0.85;
   word-break: break-word;
 }
+@media (pointer: coarse), (max-width: 600px) {
+  .rules__close { min-height: 44px; min-width: 44px; box-sizing: border-box; }
+}
 </style>
