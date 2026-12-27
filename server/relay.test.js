@@ -289,6 +289,31 @@ describe('会话列表与撤销', () => {
     return { daemon, b1, b2, s1: o1.sessionId, s2: o2.sessionId, t1: o1.token, t2: o2.token }
   }
 
+  it('honors session changes by another slot before commands and broadcasts', () => {
+    const { daemon, b1, b2, s1, s2 } = twoSessions()
+    const other = createDeviceStore({ file: store.path })
+    const device = other.get(D1)
+    delete device.sessions[s2]
+    other.upsert(D1, device)
+    relay.handle(daemon, { t: 'dev-state', state: { n: 42 } })
+    expect(last(b2)).toEqual({ t: 'dev-revoked' })
+    expect(last(b1).t).toBe('dev-state')
+    delete device.sessions[s1]
+    other.upsert(D1, device)
+    relay.handle(b1, { t: 'dev-sessions', id: 'q1' })
+    expect(last(b1)).toEqual({ t: 'dev-revoked' })
+    expect(b1.closed.code).toBe(4003)
+  })
+
+  it('does not tell a browser to forget its pairing on a damaged file', () => {
+    const { b1 } = twoSessions()
+    fs.writeFileSync(store.path, '{')
+    relay.handle(b1, { t: 'dev-sessions', id: 'q1' })
+    expect(b1.closed.code).toBe(1013)
+    expect(types(b1)).not.toContain('dev-revoked')
+  })
+
+
   it('dev-sessions 列两个会话并标在线', () => {
     const { b1, s1, s2 } = twoSessions()
     relay.handle(b1, { t: 'dev-sessions', id: 'q1' }, { ip: IP })

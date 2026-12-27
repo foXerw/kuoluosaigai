@@ -9,6 +9,7 @@
 //   node scripts/bench-server.mjs [--clients 30] [--messages 100]
 //                                 [--joiners 10] [--history 20]
 //                                 [--history-cap 0]   # 0 = 不限制（基线）
+//                                 [--stagger]         # 分批发送，使老用户见过不同长度的历史
 // 数字只适合同机相对比较；不要拿它当公网容量承诺。
 
 import fs from 'node:fs'
@@ -17,6 +18,7 @@ import path from 'node:path'
 import { performance } from 'node:perf_hooks'
 import WebSocket from 'ws'
 import { createServer } from '../server/index.js'
+import { mergeHistory, collectHistoryResponse } from '../packages/bot-core/historyMerge.js'
 
 function arg(name, fallback) {
   const i = process.argv.indexOf('--' + name)
@@ -30,6 +32,7 @@ const MESSAGES = Math.max(1, arg('messages', 100))
 const JOINERS = Math.max(1, arg('joiners', 10))
 const HISTORY = Math.max(1, arg('history', 20))
 const HISTORY_CAP = Math.max(0, arg('history-cap', 0))
+const STAGGER = process.argv.includes('--stagger')
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kuo-bench-'))
 const server = createServer({
@@ -134,18 +137,22 @@ try {
   // B. 历史风暴
   const room = 'nebula'
   const seed = []
-  for (let i = 0; i < Math.min(CLIENTS, 10); i++) {
+  const holders = Math.min(CLIENTS, 10)
+  const seedCount = Math.min(HISTORY, holders * 10)
+  let sent = 0
+  for (let i = 0; i < holders; i++) {
     const c = await connect()
     await join(c, room)
     c.frames.length = 0
     seed.push(c)
+    if (!STAGGER && seed.length !== holders) continue
+    const target = Math.floor(seedCount * seed.length / holders)
+    while (sent < target) {
+      const writer = STAGGER ? c : seed[sent % holders]
+      writer.ws.send(JSON.stringify({ type: 'message', text: 'history-' + sent++, badge: '' }))
+    }
+    await waitFor(() => seed[0].cache.length >= target, 10000, 'seed')
   }
-  // 同样受 10 条/60s/连接：历史消息由 seed 客户端轮流发
-  const seedCount = Math.min(HISTORY, seed.length * 10)
-  for (let i = 0; i < seedCount; i++) {
-    seed[i % seed.length].ws.send(JSON.stringify({ type: 'message', text: `history-${i}`, badge: '' }))
-  }
-  await waitFor(() => seed[0].frames.filter((f) => f.type === 'message').length >= seedCount, 10000, 'seed')
   for (const c of seed) c.frames.length = 0
 
   const joiners = []
@@ -169,19 +176,25 @@ try {
   }
   // 模拟 useChat：joined 后请求历史
   for (const c of joiners) c.ws.send(JSON.stringify({ type: 'history-req' }))
-  await new Promise((r) => setTimeout(r, 1500))
+  await new Promise((r) => setTimeout(r, 2000))
 
-  const perJoiner = joiners.map((c) => ({
-    responses: c.frames.filter((f) => f.type === 'history-res').length,
-    bytes: c.size.bytes,
-  }))
+  const perJoiner = joiners.map(c => {
+    const frames = c.frames.filter(f => f.type === 'history-res')
+    const replies = []
+    for (const frame of frames) collectHistoryResponse(replies, frame, c.state.selfId)
+    const visible = mergeHistory([], replies, { maxPerRoom: 200 })
+    return {
+      responses: frames.length, bytes: c.size.bytes, visible: visible.length,
+      earliestTs: visible[0]?.ts ?? null,
+    }
+  })
   const totalBytes = perJoiner.reduce((n, x) => n + x.bytes, 0)
   const avgResponses = perJoiner.reduce((n, x) => n + x.responses, 0) / joiners.length
 
   console.log(JSON.stringify({
     node: process.version,
     platform: `${os.platform()} ${os.arch()} / ${os.cpus().length} cores`,
-    params: { clients: CLIENTS, messages: effectiveMessages, joiners: JOINERS, history: seedCount, historyCap: HISTORY_CAP || 'unlimited' },
+    params: { stagger: STAGGER, clients: CLIENTS, messages: effectiveMessages, joiners: JOINERS, history: seedCount, historyCap: HISTORY_CAP || 'unlimited' },
     broadcast: {
       messages: effectiveMessages,
       receivers: receivers.length,
@@ -193,6 +206,10 @@ try {
       avgResponsesPerJoiner: +avgResponses.toFixed(2),
       withoutHistory: perJoiner.filter(row => row.responses === 0).length,
       minResponses: Math.min(...perJoiner.map(row => row.responses)),
+      minVisible: Math.min(...perJoiner.map(row => row.visible)),
+      medianVisible: pct(perJoiner.map(row => row.visible), 50),
+      maxVisible: Math.max(...perJoiner.map(row => row.visible)),
+      requestsByHolder: seed.map(c => c.frames.filter(f => f.type === 'history-req').length),
       totalBytes,
       perJoiner,
     },

@@ -5,13 +5,14 @@
 // - 磁盘**只存 sha256(token)**，不存明文；明文只在 daemon 首次 dev-auth 的内存连接里
 //   短暂存在，用于 pair-ok 返回给浏览器（§11.6 已披露中继可见控制面）。
 // - 这是聊天服务器的**第二处落盘**（第一处是 rooms.log）：设备身份 + 已配对会话。
-//   坏文件 fail-closed 为空表（宁要求重新配对，不可放行未知 token）。
+//   坏文件暂停接受认证和写入，恢复有效版本后自动重新加载。
 // - 同步读写 + tmp/rename，与 rooms 注册表同款；写失败向上抛，由 relay 记错误帧，不崩服务。
 // - 未知 token / 未知 session 一律由上层回同一错误——本模块只做形状校验。
 
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 
 export const DEVICES_VERSION = 1
 export const TOKEN_RE = /^[a-f0-9]{64}$/
@@ -100,35 +101,32 @@ function sanitizeDevice(deviceId, d) {
   }
 }
 
-/** 宽松净化（读路径）：任何坏条目直接丢弃，绝不抛。 */
-function sanitizeDoc(doc) {
-  const out = { version: DEVICES_VERSION, devices: {}, revokedTokens: [] }
-  if (!isObject(doc) || !isObject(doc.devices)) return out
-  out.revokedTokens = cleanRevoked(doc.revokedTokens)
-  for (const [deviceId, d] of Object.entries(doc.devices)) {
-    if (!isObject(d) || typeof d.tokenHash !== 'string' || !TOKEN_RE.test(d.tokenHash)) continue
-    out.devices[deviceId] = {
-      deviceId,
-      tokenHash: d.tokenHash,
-      name: cleanName(d.name),
-      createdAt: cleanCreatedAt(d.createdAt),
-      sessions: cleanSessions(d.sessions),
-    }
-  }
-  return out
+function emptyDoc() {
+  return { version: DEVICES_VERSION, devices: {}, revokedTokens: [] }
 }
 
-function readDoc(file) {
-  try {
-    return sanitizeDoc(JSON.parse(fs.readFileSync(file, 'utf8')))
-  } catch (e) {
-    // 缺文件 / 坏 JSON / IO 失败统一为空表：不崩、不猜
-    return sanitizeDoc(null)
+// A damaged document must never be republished as a cleaned subset. Older
+// v1 files may predate revokedTokens, but malformed records require recovery.
+function parseDoc(text) {
+  const raw = JSON.parse(text)
+  if (!isObject(raw) || raw.version !== DEVICES_VERSION || !isObject(raw.devices)) {
+    throw new Error('devices: invalid document')
   }
+  const doc = emptyDoc()
+  if (raw.revokedTokens !== undefined) {
+    doc.revokedTokens = cleanRevoked(raw.revokedTokens)
+    if (!isDeepStrictEqual(doc.revokedTokens, raw.revokedTokens)) throw new Error('devices: invalid revocations')
+  }
+  for (const [id, d] of Object.entries(raw.devices)) {
+    const clean = sanitizeDevice(id, d)
+    if (!id || !isDeepStrictEqual(clean, d)) throw new Error('devices: invalid record')
+    doc.devices[id] = clean
+  }
+  return doc
 }
 
 function cloneDevice(d) {
-  if (!d) return null
+  if (!isObject(d)) return null
   const sessions = {}
   for (const [id, s] of Object.entries(d.sessions)) sessions[id] = { ...s }
   return { ...d, sessions }
@@ -142,20 +140,80 @@ function cloneDevice(d) {
  */
 export function createDeviceStore({
   file,
+  onUnavailable,
   writeFileImpl = (tmp, text) => fs.writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' }), // 测试注入：模拟写失败
 }) {
-  let doc = readDoc(file)
+  let seenFile = false
+  let doc
+  let signature = null
+  const lock = file + '.lock'
+
+  // State updates from a daemon are frequent. A stat is enough for unchanged
+  // snapshots. Every mutation still reads and validates the file under lock.
+  function readSnapshot(force) {
+    try {
+      const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false })
+      if (!stat) {
+        signature = null
+        doc = seenFile ? null : emptyDoc()
+        return doc
+      }
+      seenFile = true
+      const key = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('/')
+      if (!force && key === signature) return doc
+      doc = parseDoc(fs.readFileSync(file, 'utf8'))
+      signature = key
+    } catch {
+      seenFile = true
+      signature = null
+      doc = null
+    }
+    return doc
+  }
+
+  function refresh(force = false) {
+    const previous = doc
+    const result = readSnapshot(force)
+    if (!result && previous !== null) onUnavailable?.()
+    return result
+  }
+  refresh()
+
+  // Cooperating processes share one short critical section. Never spin in the
+  // event loop or steal a lock based on age. Reject stale same-device updates
+  // while preserving unrelated changes, including revocations in the other slot.
+  function mutate(id, expected, edit) {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.mkdirSync(lock, { mode: 0o700 })
+    try {
+      const current = refresh(true)
+      if (!current) throw new Error('devices: unreadable file, restore before writing')
+      if (!isDeepStrictEqual(current.devices[id] ?? null, expected ?? null)) {
+        throw new Error('devices: concurrent change, reload before retry')
+      }
+      const next = { ...current, devices: { ...current.devices } }
+      edit(next)
+      persist(next)
+    } finally {
+      fs.rmdirSync(lock)
+    }
+  }
+
+  function put(next, device) {
+    if (next.revokedTokens.includes(device.tokenHash)) throw new Error('devices: revoked token')
+    next.devices[device.deviceId] = device
+  }
 
   // Publish a new snapshot before exposing it to live sessions. Every
   // mutation, including pairing and removing a session, follows this rule.
   function persist(next) {
-    const dir = path.dirname(file)
-    fs.mkdirSync(dir, { recursive: true })
     const tmp = file + '.' + crypto.randomUUID() + '.tmp'
     let moved = false
     try {
       writeFileImpl(tmp, JSON.stringify(next, null, 2) + '\n')
       fs.renameSync(tmp, file)
+      signature = null
+      seenFile = true
       doc = next
       moved = true
     } finally {
@@ -171,57 +229,60 @@ export function createDeviceStore({
 
   return {
     path: file,
+    readable() {
+      return !!refresh()
+    },
     list() {
-      return Object.values(doc.devices).map(cloneDevice)
+      return Object.values(refresh()?.devices ?? {}).map(cloneDevice)
     },
     get(deviceId) {
-      return cloneDevice(doc.devices[deviceId])
+      return cloneDevice(refresh()?.devices[deviceId])
     },
     findByToken(token) {
       if (!isValidToken(token)) return null
       const h = hashToken(token)
-      for (const d of Object.values(doc.devices)) {
+      for (const d of Object.values(refresh()?.devices ?? {})) {
         if (d.tokenHash === h) return cloneDevice(d)
       }
       return null
     },
     isRevoked(hash) {
-      return typeof hash === 'string' && doc.revokedTokens.includes(hash)
+      return typeof hash === 'string' && (refresh()?.revokedTokens.includes(hash) ?? true)
     },
     hasSessionToken(hash) {
       if (typeof hash !== 'string') return false
-      for (const d of Object.values(doc.devices)) {
+      for (const d of Object.values(refresh()?.devices ?? {})) {
         for (const s of Object.values(d.sessions)) if (s.tokenHash === hash) return true
       }
       return false
     },
     listRevoked() {
-      return [...doc.revokedTokens]
+      return [...(refresh()?.revokedTokens ?? [])]
     },
     /**
      * 原子轮换：删旧设备、加新设备、追加旧令牌墓碑，**一次 persist**。
      * 写成功后才更新内存，调用方不会留下幽灵 newId/丢失 oldId。
      */
-    rotate(oldId, newId, device, revokeHash = null) {
-      const next = sanitizeDevice(newId, device)
-      const devices = { ...doc.devices }
-      delete devices[oldId]
-      devices[newId] = next
-      const revokedTokens = revokeHash ? cleanRevoked([...doc.revokedTokens, revokeHash]) : doc.revokedTokens
-      persist({ ...doc, devices, revokedTokens })
+    rotate(oldId, newId, device, revokeHash = null, expected = doc?.devices[oldId]) {
+      const replacement = sanitizeDevice(newId, device)
+      mutate(oldId, expected, next => {
+        if (!next.devices[oldId] || next.devices[newId]) throw new Error('devices: invalid rotation')
+        delete next.devices[oldId]
+        if (revokeHash) next.revokedTokens = cleanRevoked([...next.revokedTokens, revokeHash])
+        put(next, replacement)
+      })
       return cloneDevice(doc.devices[newId])
     },
-    upsert(deviceId, device) {
+    upsert(deviceId, device, expected = doc?.devices[deviceId]) {
       if (typeof deviceId !== 'string' || !deviceId) throw new TypeError('devices: invalid deviceId')
-      const next = sanitizeDevice(deviceId, device)
-      persist({ ...doc, devices: { ...doc.devices, [deviceId]: next } })
+      const replacement = sanitizeDevice(deviceId, device)
+      mutate(deviceId, expected, next => put(next, replacement))
       return cloneDevice(doc.devices[deviceId])
     },
     remove(deviceId) {
-      if (!doc.devices[deviceId]) return false
-      const devices = { ...doc.devices }
-      delete devices[deviceId]
-      persist({ ...doc, devices })
+      const previous = doc?.devices[deviceId]
+      if (!previous) return false
+      mutate(deviceId, previous, next => { delete next.devices[deviceId] })
       return true
     },
   }

@@ -14,6 +14,7 @@ const NICK_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789' // 剔除 O/I/0/1
 const MAX_LEN = 280
 const RATE_LIMIT = 10
 const RATE_WINDOW = 60_000
+const HISTORY_WINDOW = 2000 // 客户端合并窗口，同时也是未响应转发的占用上限
 const HEARTBEAT_MS = 30_000 // 保活 ping 间隔；低于多数 NAT/代理的空闲超时
 
 function genNick() {
@@ -107,7 +108,7 @@ export function createServer(opts = {}) {
   let ready = false
   const httpServer = http.createServer(async (req, res) => {
     if (req.url.split('?')[0] !== '/readyz') return serveStatic(req, res)
-    const available = await assetsReady() && ready && httpServer.listening
+    const available = await assetsReady() && ready && httpServer.listening && deviceStore.readable()
     res.writeHead(available ? 204 : 503, { 'cache-control': 'no-store' })
     res.end()
   })
@@ -118,7 +119,10 @@ export function createServer(opts = {}) {
   const wss = new WebSocketServer({ server: httpServer, maxPayload: 256 * 1024 })
   const registry = createRegistry(roomsFile)
   // P3 设备通道：/device 路径专用；与参与者协议完全隔离（不占房、不计在线、不进历史）。
-  const deviceStore = createDeviceStore({ file: devicesFile })
+  const deviceStore = createDeviceStore({
+    file: devicesFile,
+    onUnavailable: () => console.error('设备表不可用，已暂停写入。请检查 KUO_DEVICES_FILE 的权限，或从备份恢复有效的 v1 文件。'),
+  })
   const relay = createRelay({
     store: deviceStore,
     send: (ws, frame) => {
@@ -164,22 +168,38 @@ export function createServer(opts = {}) {
     const max = historyReplyCap === 0 || !Number.isFinite(historyReplyCap)
       ? members.size
       : Math.max(1, Math.floor(historyReplyCap))
-    const cutoff = now() - RATE_WINDOW
-    const oldest = (broadcasts.get(members) || 0) - historyRespMax
+    const t = now()
+    const total = broadcasts.get(members) || 0
+    const oldest = total - historyRespMax
     const peers = []
     for (const ws of members) {
       if (ws === except || ws.readyState !== ws.OPEN) continue
       const peer = clients.get(ws)
-      if (!peer || (peer.historyRes.length >= historyResLimit && peer.historyRes[0] > cutoff)) continue
-      peers.push({ ws, peer, since: Math.max(oldest, peer.joinedAfter) })
+      if (!peer) continue
+      const pending = peer.historyPending
+      for (const [id, until] of pending) {
+        if (until > t) break // insertion order is deadline order
+        pending.delete(id)
+      }
+      const recent = peer.historyRes
+      while (recent.length && recent[0] <= t - RATE_WINDOW) recent.shift()
+      const load = recent.length + pending.size
+      if (load >= historyResLimit) continue
+      peers.push({ ws, peer, load, since: Math.max(oldest, peer.joinedAfter) })
     }
-    // Prefer witnesses to the longest recent span. Balance outstanding
-    // requests too: a join burst can arrive before any responses come back.
-    peers.sort((a, b) => a.since - b.since || a.peer.historyAsked - b.peer.historyAsked)
+    // Two overlapping witnesses let the client retain more corroborated
+    // history. Distribute the remaining slots across peers with live messages.
+    const balanced = (a, b) => (a.since === total) - (b.since === total) ||
+      a.load - b.load || a.peer.historyAsked - b.peer.historyAsked
+    peers.sort((a, b) => a.since - b.since || balanced(a, b))
+    const selected = peers.splice(0, Math.min(2, max))
+    if (selected.length < max) selected.push(...peers.sort(balanced).slice(0, max - selected.length))
     const data = JSON.stringify({ type: 'history-req', roomId, from })
-    for (const { ws, peer } of peers.slice(0, max)) {
-      ws.send(data)
+    for (const { ws, peer } of selected) {
+      peer.historyPending.delete(from) // a requester may have left and rejoined
+      peer.historyPending.set(from, t + HISTORY_WINDOW)
       peer.historyAsked++
+      ws.send(data)
     }
   }
 
@@ -259,6 +279,8 @@ export function createServer(opts = {}) {
     members.add(ws)
     info.joinedAfter = broadcasts.get(members) || 0
     info.historyAsked = 0
+    info.historyPending = new Map()
+    info.historyUntil = 0
     info.bot = bot
     if (bot) botCounts.set(roomId, (botCounts.get(roomId) || 0) + 1)
     info.switches.push(now()) // 成功入房计入切房窗（unknown/full/幂等重进路径都不走到这里）
@@ -394,7 +416,7 @@ export function createServer(opts = {}) {
           const id = bootToken + (++msgSeq).toString(36)
           const members = rooms.get(info.roomId)
           broadcasts.set(members, (broadcasts.get(members) || 0) + 1)
-          sendToRoom(info.roomId, {
+          const message = {
             type: 'message',
             id,
             ts: now(),
@@ -403,7 +425,12 @@ export function createServer(opts = {}) {
             // 自报徽章不设上限等于让全房转发任意长串；按码点截，避免劈开 emoji
             badge: Array.from(asStr(frame.badge)).slice(0, 32).join(''),
             text,
-          })
+          }
+          // Keep the correlation ID private. Only the originating bot needs
+          // it to reconcile its optimistic local line with the canonical echo.
+          const correlate = info.bot && requestId
+          sendToRoom(info.roomId, message, correlate ? ws : null)
+          if (correlate) send(ws, { ...message, requestId })
           if (key) {
             receipts.delete(key)
             if (receipts.size >= 4096) receipts.delete(receipts.keys().next().value)
@@ -414,7 +441,8 @@ export function createServer(opts = {}) {
         }
         case 'history-req': {
           // 只中继给同房其他人（except=ws 让请求者天然不收）；未入房无中继对象，静默丢弃
-          if (!info.roomId) break
+          if (!info.roomId || info.historyUntil > now()) break
+          info.historyUntil = now() + HISTORY_WINDOW
           requestHistory(info.roomId, info.connId, ws)
           break
         }
@@ -424,6 +452,7 @@ export function createServer(opts = {}) {
           const target = byConnId.get(frame.to)
           const tinfo = target ? clients.get(target) : null
           if (!tinfo || info.roomId !== roomId || tinfo.roomId !== roomId) break
+          info.historyPending.delete(frame.to)
           if (windowSaturated(info.historyRes, historyResLimit)) break
           const messages = Array.isArray(frame.messages)
             ? frame.messages.slice(-historyRespMax)

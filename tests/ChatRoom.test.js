@@ -77,6 +77,38 @@ describe('ChatRoom', () => {
     return w
   }
 
+  it('keeps pending sends protected and reconciles late receipts while viewing a draft', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    s.emit({ type: 'joined', roomId: 'abc123', online: 1 })
+    await w.vm.$nextTick()
+    const field = w.get('.chat__field')
+    await field.setValue('first draft')
+    await w.get('.chat__input').trigger('submit')
+    const { requestId } = framesOf(s).find(f => f.type === 'message')
+    await field.setValue('new draft')
+    s.emit({ type: 'joined', roomId: 'amber', online: 1 })
+    await w.vm.$nextTick()
+    await field.setValue('other room')
+    await w.get('.chat__btn--rooms').trigger('click')
+    await w.get('.drawer__row--private .draft button').trigger('click')
+    expect(w.get('.drawer__row--private .draft').text()).toContain('等待确认')
+    expect(w.find('.draft .danger').exists()).toBe(false)
+    w.vm.discardDraft('abc123')
+    s.emit({ type: 'rate', requestId })
+    await w.vm.$nextTick()
+    const texts = () => w.findAll('.draft textarea').map(el => el.element.value)
+    expect(texts()).toEqual(['new draft', 'first draft'])
+    await w.get('.draft .danger').trigger('click')
+    s.emit({ type: 'sent', requestId })
+    await w.vm.$nextTick()
+    expect(texts()).toEqual(['new draft'])
+    expect(w.get('.drawer__row--private .draft').text()).not.toContain('确认丢弃')
+    expect(field.element.value).toBe('other room')
+  })
+
+
   it('keeps suggestions after talking, refreshes on visibility and expires stale counts', async () => {
     const w = mountRoom()
     await flush()
@@ -91,6 +123,7 @@ describe('ChatRoom', () => {
       s.emit({ type: 'counts', counts: { nebula: 1 }, bots: { nebula: 1 } })
       await w.vm.$nextTick()
       expect(w.get('.chat__alone').text()).toContain('1 BOT')
+      expect(w.get('.chat__alone').text()).toContain('星云深处')
       await vi.advanceTimersByTimeAsync(15000)
       expect(requests()).toBe(2)
       await vi.advanceTimersByTimeAsync(15000)

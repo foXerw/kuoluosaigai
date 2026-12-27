@@ -198,6 +198,11 @@ export function createRhythm({
       cooldownUntil = t + (remaining > 0 ? remaining * 2 : between(rng, p.cooldownMs))
     },
 
+    // Pure read for the runner's timer and send gates. Do not settle AFK or draw RNG.
+    cooldownRemaining() {
+      return cooldownUntil === null ? 0 : Math.max(0, cooldownUntil - now())
+    },
+
     /**
      * 闲置发起资格门禁（B21：AFK/冷却/小时预算/最小间隔照常约束）。
      * 不掷骰（settle 惰性 AFK 结算除外）。

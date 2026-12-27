@@ -59,6 +59,62 @@ describe('createDeviceStore', () => {
     ...over,
   })
 
+  it('preserves changes by prestarted workers and refuses stale edits or revoked identities', () => {
+    const a = createDeviceStore({ file })
+    const d = device()
+    a.upsert(d.deviceId, d)
+    const b = createDeviceStore({ file })
+    a.upsert('second', device({ tokenHash: 'b'.repeat(64) }))
+    b.upsert('third', device({ tokenHash: 'c'.repeat(64) }))
+    expect(a.list().map(d => d.deviceId)).toEqual([d.deviceId, 'second', 'third'])
+    const stale = b.get(d.deviceId)
+    a.upsert(d.deviceId, { ...d, sessions: {} })
+    expect(() => b.upsert(d.deviceId, stale)).toThrow(/concurrent/)
+    expect(b.get(d.deviceId).sessions).toEqual({})
+    a.rotate(d.deviceId, 'new', device({ tokenHash: hashToken(T2) }), d.tokenHash)
+    expect(b.get(d.deviceId)).toBeNull()
+    expect(() => b.upsert(d.deviceId, d)).toThrow(/revoked/)
+    expect(b.isRevoked(d.tokenHash)).toBe(true)
+    b.remove('second')
+    expect(a.list().map(d => d.deviceId)).toEqual(['third', 'new'])
+  })
+
+  it('excludes an overlapping writer and releases its lock on success', () => {
+    const other = createDeviceStore({ file })
+    const a = createDeviceStore({ file, writeFileImpl(tmp, text) {
+      expect(() => other.upsert('b', device())).toThrow(/EEXIST/)
+      fs.writeFileSync(tmp, text)
+    } })
+    a.upsert('a', device())
+    other.upsert('b', device())
+    expect(a.list().map(d => d.deviceId)).toEqual(['a', 'b'])
+    expect(fs.readdirSync(tmpDir)).toEqual(['devices.json'])
+  })
+
+  it.each(['{', '', '[]', '{"version":1,"devices":[]}', '{"version":2,"devices":{}}',
+    '{"version":1,"devices":{"bad":{}}}', '{"version":1,"devices":{},"revokedTokens":["invalid"]}'])(
+    'never overwrites damaged or unsupported data %s', data => {
+      fs.writeFileSync(file, data)
+      const store = createDeviceStore({ file })
+      expect(store.readable()).toBe(false)
+      expect(store.list()).toEqual([])
+      expect(() => store.upsert('a', device())).toThrow(/restore/)
+      expect(fs.readFileSync(file, 'utf8')).toBe(data)
+      expect(fs.readdirSync(tmpDir)).toEqual(['devices.json'])
+    })
+
+  it('blocks writes after unexpected deletion and recovers when the original is restored', () => {
+    const store = createDeviceStore({ file })
+    store.upsert('a', device())
+    fs.renameSync(file, file + '.bak')
+    expect(() => store.upsert('b', device())).toThrow(/restore/)
+    expect(fs.existsSync(file)).toBe(false)
+    fs.renameSync(file + '.bak', file)
+    expect(store.readable()).toBe(true)
+    expect(store.get('a').name).toBe('lab-vm')
+  })
+
+
   it('upsert → get/findByToken/list，重载后仍在', () => {
     const store = createDeviceStore({ file })
     const d = device()

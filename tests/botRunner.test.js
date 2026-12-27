@@ -140,6 +140,97 @@ function land(ctx, { online = 1, roomId = 'roomA', nick = 'ANON-7K2Q' } = {}) {
 }
 
 describe('createBotRunner', () => {
+  it('only confirmed bot lines enter peer history, without receipts or a second reaction', async () => {
+    const ctx = makeRunner({ rng: always(0), sleepMode: 'auto' })
+    const socket = land(ctx)
+    const question = msgFrame({ text: 'Nova' })
+    socket.emit(question)
+    await flush()
+    const message = framesOf(socket).find(f => f.type === 'message')
+    const echo = { ...message, id: 'server-1', ts: 357, nick: 'ANON-7K2Q' }
+    const history = () => {
+      socket.emit({ type: 'history-req', from: 8, roomId: 'roomA' })
+      return framesOf(socket).at(-1).messages
+    }
+    const before = ctx.events.length
+    socket.emit({ ...echo, requestId: 'different' })
+    socket.emit({ ...echo, roomId: 'roomB' })
+    expect(history()).toEqual([question])
+    socket.emit(echo)
+    socket.emit(echo)
+    const canonical = { ...echo }
+    delete canonical.requestId
+    expect(history()).toEqual([question, canonical])
+    expect(ctx.runner.getBuffer()).toEqual([question, canonical])
+    expect(ctx.events).toHaveLength(before)
+    expect(ctx.fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops rejected mirrors and recovers automatically at the extended deadline', async () => {
+    const ctx = makeRunner({ rng: always(0), sleepMode: 'auto' })
+    const socket = land(ctx)
+    const question = msgFrame({ text: 'Nova' })
+    socket.emit(question)
+    await flush()
+    socket.emit({ type: 'rate', requestId: framesOf(socket).at(-1).requestId })
+    expect(ctx.runner.getBuffer()).toEqual([question])
+    ctx.setT(10000)
+    expect(ctx.runner.getState().session.messages).toBe(0)
+    await vi.advanceTimersByTimeAsync(10000)
+    socket.emit({ type: 'rate' })
+    ctx.setT(30000)
+    await vi.advanceTimersByTimeAsync(20000)
+    socket.emit(msgFrame({ text: 'Nova' }))
+    expect(ctx.runner.getState().status).toBe('cooling')
+    expect(ctx.fetchImpl).toHaveBeenCalledTimes(1)
+    ctx.setT(50000)
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(ctx.patches.at(-1).status).toBe('open')
+    socket.emit(msgFrame({ text: 'Nova' }))
+    await flush()
+    expect(ctx.fetchImpl).toHaveBeenCalledTimes(2)
+    expect(framesOf(socket).filter(f => f.type === 'message')).toHaveLength(2)
+    ctx.runner.stop()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('invalidates queued and thinking work on rate, even if a sleep ends after cooldown', async () => {
+    const ctx = makeRunner({ rng: always(0) })
+    const socket = land(ctx)
+    socket.emit(msgFrame())
+    socket.emit(msgFrame())
+    socket.emit({ type: 'rate' })
+    ctx.setT(121000)
+    ctx.resolveSleep()
+    await flush()
+    expect(ctx.fetchImpl).not.toHaveBeenCalled()
+    expect(ctx.sleepQ).toHaveLength(0)
+    expect(ctx.runner.getState().status).toBe('open')
+  })
+
+  it('charges a late reply once to both visible totals and budget without sending it across rooms', async () => {
+    const response = deferred()
+    const budget = { requests: 10, input: 2, output: 8, limit: 0.0003 }
+    const ctx = makeRunner({ bot: { budget }, rng: always(0), sleepMode: 'auto',
+      fetchImpl: vi.fn(() => response.promise) })
+    const socket = land(ctx)
+    socket.emit(msgFrame())
+    await flush()
+    ctx.runner.switchRoom('roomB')
+    socket.emit({ type: 'joined', roomId: 'roomB', selfId: 42, online: 1 })
+    response.resolve(llmOk('old', { prompt_tokens: 118, completion_tokens: 13 }))
+    await flush()
+    const session = { promptTokens: 118, completionTokens: 13, messages: 0 }
+    expect(ctx.runner.getState().session).toEqual(session)
+    expect(ctx.patches.filter(p => p.session).map(p => p.session)).toEqual([session])
+    expect(ctx.runner.getBuffer()).toEqual([])
+    socket.emit(msgFrame({ text: 'Nova', roomId: 'roomB' }))
+    await flush()
+    expect(ctx.fetchImpl).toHaveBeenCalledTimes(1)
+    expect(framesOf(socket).some(f => f.type === 'message')).toBe(false)
+    expect(ctx.runner.getState().error).toContain('额度')
+  })
+
   beforeEach(() => {
     vi.useFakeTimers()
     StubSocket.instances = []
@@ -242,7 +333,10 @@ describe('createBotRunner', () => {
     ctx.resolveSleep()
     await flush()
     const sent = framesOf(s).filter((f) => f.type === 'message')
-    expect(sent).toEqual([{ type: 'message', text: '你好呀，朋友', badge: 'BOT·Nova' }])
+    expect(sent).toEqual([{
+      type: 'message', text: '你好呀，朋友', badge: 'BOT·Nova', roomId: 'roomA',
+      requestId: expect.stringMatching(/^[a-f0-9]{32}$/),
+    }])
     const buf = ctx.runner.getBuffer()
     expect(buf).toHaveLength(2)
     expect(buf[1].nick).toBe('ANON-7K2Q')
@@ -549,12 +643,15 @@ describe('createBotRunner', () => {
   })
 
   it('pokeIdle({preRolled:true})（审查轮 1 #1）：跳过内部 canInitiateIdle/rollIdle，保留 transport 门禁；无参行为不变', async () => {
-    // 冷却中：无参 pokeIdle 静默（既有行为）；preRolled 直发——store 已问过 idleEligible+idleRoll
+    // 冷却中：无参 pokeIdle 静默（既有行为）；预掷与执行之间也可能收到限流，必须等冷却期结束
     const ctx = makeRunner({ rng: mkRng([0.5, 0.5, 0.5, 0.5]) }) // 构造; rate 冷却; think=5000; typing=1500（preRolled 未再掷 rollIdle——第 3 掷即 think）
     const s = land(ctx)
     s.emit({ type: 'rate', ts: 1 })
     ctx.runner.pokeIdle()
     expect(ctx.sleepQ).toHaveLength(0)
+    ctx.runner.pokeIdle({ preRolled: true })
+    expect(ctx.sleepQ).toHaveLength(0)
+    ctx.setT(121000)
     ctx.runner.pokeIdle({ preRolled: true })
     expect(ctx.sleepQ.map((x) => x.ms)).toEqual([5000]) // 不再问 rhythm 门禁、不再掷 rollIdle
     ctx.resolveSleep()
@@ -657,7 +754,7 @@ describe('createBotRunner', () => {
     expect(maxActive).toBe(1) // 串行：f2 fetch 时 f1 已完结
   })
 
-  it('B11: WS 断开 → 退避重连 rejoin，runner 状态回 open，hourCount 保留、冷却显示重置', async () => {
+  it('B11: WS 断开 → 退避重连 rejoin，hourCount 和实际冷却期限保留', async () => {
     const ctx = makeRunner({ rng: mkRng([0.5, 0, 0.5, 0.5, 0.5, 0.5]) }) // streak; 发言 prob/think/typing/afk; penalize 掷冷却
     const s1 = land(ctx)
     s1.emit(msgFrame())
@@ -678,7 +775,7 @@ describe('createBotRunner', () => {
     expect(framesOf(s2)).toEqual([{ type: 'join', bot: true, roomId: 'roomA' }]) // connection 自动 rejoin
     s2.emit({ type: 'joined', roomId: 'roomA', selfId: 42, online: 1 })
     const st = ctx.patches[ctx.patches.length - 1]
-    expect(st.status).toBe('open')
+    expect(st.status).toBe('cooling') // 重连不应掩盖仍然生效的冷却
     expect(ctx.runner.getState().hourCount).toBe(1) // rhythm 实例保留
     expect(StubSocket.instances).toHaveLength(2)
   })
@@ -931,7 +1028,10 @@ describe('R24 hourlyBudget → rhythm hourlyCap 透传（Task 3b）', () => {
     // hourlyCap 挤掉了 streakLimit 首掷的位置），值会错位 → 睡眠毫秒不再相等
     expect(a.patches.at(-1).hourCount).toBe(1)
     expect(b.patches.at(-1).hourCount).toBe(1)
-    expect(sa.sent).toEqual(sb.sent) // 同帧同文——概率档/延迟档位未被 params 扰动
+    // Ignore the independent, random receipt while comparing timing and content.
+    const content = socket => framesOf(socket).map(f => ({ ...f, requestId: undefined }))
+    expect(content(sa)).toEqual(content(sb))
+    expect(framesOf(sa)[1].requestId).not.toBe(framesOf(sb)[1].requestId)
   })
 
   it('配了 hourlyBudget=20 的 bot：第 21 条非点名被 hourlyCap 拦（超限只回 mentions），点名照回', async () => {

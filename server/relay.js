@@ -144,11 +144,31 @@ export function createRelay({
     if (set.size === 0) browsersByDevice.delete(deviceId)
   }
 
+  function revokeBrowser(ws, deviceId) {
+    removeBrowser(ws, deviceId)
+    infoByWs.delete(ws)
+    frameBuckets.delete(ws)
+    reply(ws, { t: 'dev-revoked' })
+    close(ws, 4003, 'revoked')
+  }
+
+  // A different slot may have removed this session since authentication.
+  // A storage outage is temporary and must not erase the browser's pairing.
+  function currentSession(ws, device) {
+    const info = infoByWs.get(ws)
+    if (!info || info.role !== 'browser') return false
+    if (device?.sessions[info.sessionId]?.tokenHash === info.tokenHash) return true
+    if (device || store.readable()) revokeBrowser(ws, info.deviceId)
+    else close(ws, 1013, 'devices unavailable')
+    return false
+  }
+
   function broadcast(deviceId, frame, except = null) {
     const set = browsersByDevice.get(deviceId)
     if (!set) return
+    const device = store.get(deviceId)
     for (const ws of set.keys()) {
-      if (ws !== except) reply(ws, frame)
+      if (ws !== except && currentSession(ws, device)) reply(ws, frame)
     }
   }
 
@@ -223,7 +243,7 @@ export function createRelay({
       session.tokenHash === tokenHash
     if (!ok) return reply(ws, { t: 'dev-auth-err' })
 
-    infoByWs.set(ws, { role: 'browser', deviceId, sessionId })
+    infoByWs.set(ws, { role: 'browser', deviceId, sessionId, tokenHash })
     addBrowser(ws, deviceId, sessionId)
     reply(ws, {
       t: 'dev-auth-ok',
@@ -304,7 +324,7 @@ export function createRelay({
       },
     }
     try {
-      store.upsert(p.deviceId, next)
+      store.upsert(p.deviceId, next, device)
     } catch (e) {
       return reply(ws, { t: 'error', msg: 'devices write failed' })
     }
@@ -318,7 +338,7 @@ export function createRelay({
     })
 
     // 认领者立即成为该 session 的浏览器，无需再发 dev-auth（少一次往返）。
-    infoByWs.set(ws, { role: 'browser', deviceId: p.deviceId, sessionId })
+    infoByWs.set(ws, { role: 'browser', deviceId: p.deviceId, sessionId, tokenHash: next.sessions[sessionId].tokenHash })
     addBrowser(ws, p.deviceId, sessionId)
     const cached = stateByDevice.get(p.deviceId)
     if (cached) reply(ws, { t: 'dev-state', deviceId: p.deviceId, state: cached.state, ts: cached.ts })
@@ -385,7 +405,7 @@ export function createRelay({
     const sessions = { ...device.sessions }
     delete sessions[sessionId]
     try {
-      store.upsert(info.deviceId, { ...device, sessions })
+      store.upsert(info.deviceId, { ...device, sessions }, device)
     } catch (e) {
       return reply(ws, { t: 'dev-res', id, ok: false, err: 'write failed' })
     }
@@ -393,11 +413,7 @@ export function createRelay({
     if (set) {
       for (const [bws, meta] of [...set]) {
         if (meta.sessionId !== sessionId) continue
-        reply(bws, { t: 'dev-revoked' })
-        close(bws, 4003, 'revoked')
-        removeBrowser(bws, info.deviceId)
-        infoByWs.delete(bws)
-        frameBuckets.delete(bws)
+        revokeBrowser(bws, info.deviceId)
       }
     }
     reply(ws, { t: 'dev-res', id, ok: true, err: null })
@@ -426,7 +442,7 @@ export function createRelay({
     }
     try {
       // 单次持久化：删旧 + 加新 + 旧令牌墓碑，失败内存回滚（不会出现双行/幽灵设备）。
-      store.rotate(oldId, newId, next, hashToken(info.token))
+      store.rotate(oldId, newId, next, hashToken(info.token), old)
     } catch (e) {
       return reply(ws, { t: 'dev-revoke-err' })
     }
@@ -436,13 +452,7 @@ export function createRelay({
     clearPendingForDevice(oldId)
     const set = browsersByDevice.get(oldId)
     if (set) {
-      for (const bws of set.keys()) {
-        reply(bws, { t: 'dev-revoked' })
-        close(bws, 4003, 'revoked')
-        infoByWs.delete(bws)
-        frameBuckets.delete(bws)
-      }
-      browsersByDevice.delete(oldId)
+      for (const bws of set.keys()) revokeBrowser(bws, oldId)
     }
     daemonByDevice.delete(oldId)
     info.deviceId = newId
@@ -469,6 +479,8 @@ export function createRelay({
         reply(ws, { t: 'rate', ts: now() })
         return true
       }
+      const client = infoByWs.get(ws)
+      if (client?.role === 'browser' && !currentSession(ws, store.get(client.deviceId))) return true
       switch (frame.t) {
         case 'dev-auth': auth(ws, frame); return true
         case 'pair-claim': claim(ws, frame, meta); return true

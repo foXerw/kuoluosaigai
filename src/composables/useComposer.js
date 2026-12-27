@@ -1,10 +1,7 @@
 import { computed, reactive, shallowRef, onBeforeUnmount, watch } from 'vue'
+import { requestId } from 'kuoluosaigai-bot-core'
 
 const LIMIT = 280
-function requestId() {
-  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16))
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-}
 
 // One in-flight message per room. Keep the editor free while waiting. Retain
 // rejected messages separately if the user has already written another draft.
@@ -105,7 +102,26 @@ export function useComposer(chat) {
   }
   watch(chat.status, status => { if (status !== 'open') interrupt() }, { flush: 'sync' })
   onBeforeUnmount(interrupt)
-  // Keep only IDs in the drawer. Drafts and retry metadata stay in memory.
+  // The drawer requests a read-only snapshot only when the user opens
+  // a preview. Never move text between editors or expose receipt IDs.
+  function readDraft(roomId) {
+    const state = rooms.get(roomId)
+    if (!state) return null
+    const texts = state.recovery.map(item => item.text)
+    if (state.draft) texts.unshift(state.draft)
+    return { texts, sending: state.sending }
+  }
+  function discardDraft(roomId) {
+    const state = rooms.get(roomId)
+    if (!state || state.sending) return
+    state.draft = ''
+    state.retry = null
+    state.recovery.length = 0
+    state.error = ''
+    state.errorId = null
+    if (state !== editor.value) rooms.delete(roomId)
+  }
+
   const draftRooms = computed(() => [...rooms]
     .filter(([, state]) => state.draft.trim() || state.sending || state.recovery.length)
     .map(([id]) => id))
@@ -119,5 +135,5 @@ export function useComposer(chat) {
     else window.removeEventListener('beforeunload', beforeUnload)
   }, { flush: 'sync' })
   onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
-  return { hasUnsent, draftRooms, draft, editor, length, limit: LIMIT, onSubmit, settle, recover }
+  return { hasUnsent, draftRooms, readDraft, discardDraft, draft, editor, length, limit: LIMIT, onSubmit, settle, recover }
 }

@@ -103,7 +103,7 @@ const STATUS_LABELS = {
   stopped: 'STOPPED',
   connecting: 'CONNECTING…',
   open: 'RUNNING',
-  cooling: 'COOLING（rate 冷却）',
+  cooling: 'COOLING（冷却后自动恢复）',
   error: 'ERROR',
 }
 

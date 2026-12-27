@@ -67,6 +67,26 @@ describe('chat server', () => {
     conn.ws.send(JSON.stringify(frame))
   }
 
+  it('sends a correlated echo only to the originating bot', async () => {
+    await boot()
+    const a = await connect()
+    const b = await connect()
+    await nextFrame(a.received)
+    await nextFrame(b.received)
+    send(a, { type: 'join', roomId: 'amber', bot: true })
+    await nextFrame(a.received)
+    await joinRoom(b, 'amber')
+    await nextFrame(a.received)
+    await nextFrame(a.received)
+    send(a, { type: 'message', roomId: 'amber', requestId: 'private', text: 'answer', badge: 'BOT·Nova' })
+    const publicFrame = await nextFrame(b.received)
+    expect(publicFrame.requestId).toBeUndefined()
+    expect(await nextFrame(a.received)).toEqual({ ...publicFrame, requestId: 'private' })
+    a.ws.close()
+    b.ws.close()
+  })
+
+
   it('two independent clients exchange a real chat frame and receive a delivery receipt', async () => {
     await boot()
     const a = await connect()
@@ -522,7 +542,43 @@ describe('chat server', () => {
       for (const x of [a, b, c]) x.ws.close()
     })
 
-    it('shares a burst across peers with live history and skips a saturated responder', async () => {
+    it('reserves response slots before replies and reclaims them after the merge window', async () => {
+      let time = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => time)
+      try {
+        await boot({ historyReplyCap: 1, historyResLimit: 1 })
+        const peers = []
+        for (let i = 0; i < 5; i++) {
+          const c = await connect()
+          await nextFrame(c.received)
+          await joinRoom(c, 'amber')
+          peers.push(c)
+          if (i < 2) {
+            send(c, { type: 'message', text: 'seed' })
+            await nextFrame(c.received)
+          }
+        }
+        for (const c of peers) c.received.length = 0
+        const [a, b, first, second, third] = peers
+        send(first, { type: 'history-req' })
+        send(first, { type: 'history-req' })
+        send(second, { type: 'history-req' })
+        await settle()
+        const requests = peer => peer.received.filter(f => f.type === 'history-req')
+        expect(requests(a)).toHaveLength(1)
+        expect(requests(b)).toHaveLength(1)
+        expect(requests(a)[0].from).not.toBe(requests(b)[0].from)
+        time += 2001
+        send(third, { type: 'history-req' })
+        await settle()
+        expect(requests(a)).toHaveLength(2)
+        for (const c of peers) c.ws.close()
+      } finally {
+        clock.mockRestore()
+      }
+    })
+
+    it('shares successive windows across peers with history and skips a saturated responder', async () => {
       await boot({ historyReplyCap: 1, historyResLimit: 1 })
       const peers = []
       for (let i = 0; i < 4; i++) {
@@ -537,16 +593,25 @@ describe('chat server', () => {
       }
       const [a, , late, reader] = peers
       for (const c of peers) c.received.length = 0
-      for (let i = 0; i < 6; i++) send(reader, { type: 'history-req' })
-      await settle(100)
-      const counts = () => peers.map(c => c.received.filter(f => f.type === 'history-req').length)
-      expect(counts()).toEqual([3, 3, 0, 0])
-      send(a, { type: 'history-res', roomId: 'amber', to: reader.self, messages: [] })
-      await nextFrame(reader.received)
-      send(reader, { type: 'history-req' })
-      await settle(100)
-      expect(counts()).toEqual([3, 4, 0, 0])
-      expect(late.received).toEqual([])
+      let time = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => time)
+      try {
+        const counts = () => peers.map(c => c.received.filter(f => f.type === 'history-req').length)
+        for (let i = 0; i < 6; i++) {
+          send(reader, { type: 'history-req' })
+          await vi.waitFor(() => expect(counts().reduce((sum, n) => sum + n, 0)).toBe(i + 1), { interval: 5 })
+          time += 2001
+        }
+        expect(counts()).toEqual([3, 3, 0, 0])
+        send(a, { type: 'history-res', roomId: 'amber', to: reader.self, messages: [] })
+        await nextFrame(reader.received)
+        send(reader, { type: 'history-req' })
+        await settle(100)
+        expect(counts()).toEqual([3, 4, 0, 0])
+        expect(late.received).toEqual([])
+      } finally {
+        clock.mockRestore()
+      }
       for (const c of peers) c.ws.close()
     })
 

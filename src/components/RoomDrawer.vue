@@ -11,18 +11,20 @@
       </button>
       <section class="drawer__section">
         <h3 class="drawer__label">PUBLIC</h3>
-        <button type="button"
-          v-for="id in publicRooms"
-          :key="id"
-          class="drawer__row drawer__row--public"
-          :class="{ 'is-current': id === current }"
-          :disabled="busy"
-          @click="join(id)"
-        >
-          <span class="drawer__dot" :style="{ color: dotColor(id) }">●</span>
-          <span class="drawer__name">{{ displayName(id) }}<small v-if="draftRooms.includes(id)"> · 草稿</small></span>
-          <span class="drawer__count">{{ countOf(id) }}<span v-if="botCounts[id]"> · {{ botCounts[id] }} BOT</span></span>
-        </button>
+        <template v-for="id in publicRooms" :key="id">
+          <button type="button"
+            class="drawer__row drawer__row--public"
+            :class="{ 'is-current': id === current }"
+            :disabled="busy"
+            @click="join(id)"
+          >
+            <span class="drawer__dot" :style="{ color: dotColor(id) }">●</span>
+            <span class="drawer__name">{{ displayName(id) }}<small v-if="draftRooms.includes(id)"> · 草稿</small></span>
+            <span class="drawer__count">{{ countOf(id) }}<span v-if="botCounts[id]"> · {{ botCounts[id] }} BOT</span></span>
+          </button>
+          <DraftPreview v-if="draftRooms.includes(id)" :room-id="id" :read-draft="readDraft"
+            @discard="$emit('discard', id)" />
+        </template>
       </section>
 
       <section v-if="privateRooms.length" class="drawer__section">
@@ -38,16 +40,24 @@
           <span class="drawer__dot">●</span>
           <button type="button" class="drawer__name" :disabled="busy" @click.stop="join(id)" :aria-label="'加入房间 ' + id">{{ id }}<small v-if="draftRooms.includes(id)"> · 草稿</small></button>
           <span class="drawer__count">{{ countOf(id) }}<span v-if="botCounts[id]"> · {{ botCounts[id] }} BOT</span></span>
-          <button class="drawer__copy" :aria-label="'复制房间码 ' + id" :title="id" @click.stop="copyId(id)">
-            {{ copiedId === id ? 'COPIED' : '⧉' }}
-          </button>
-          <button type="button" class="drawer__share" :aria-label="'邀请加入 ' + id" @click.stop="share(id)">邀请</button>
-          <button
-            class="drawer__remove" :aria-label="'移除房间 ' + id"
-            :disabled="draftRooms.includes(id)"
-            :title="draftRooms.includes(id) ? '请先处理该房间的草稿或待确认消息' : '移除房间'"
-            @click.stop="remove(id)"
-          >✕</button>
+          <div class="drawer__actions">
+            <button type="button" class="drawer__copy" :disabled="copyingId === id" :aria-label="'复制房间码 ' + id" :title="id" @click.stop="copyId(id)">
+              {{ copiedId === id ? 'COPIED' : '⧉' }}
+            </button>
+            <button type="button" class="drawer__share" :aria-label="'邀请加入 ' + id" @click.stop="share(id)">邀请</button>
+            <button
+              class="drawer__remove" :aria-label="'移除房间 ' + id"
+              :disabled="draftRooms.includes(id)"
+              :title="draftRooms.includes(id) ? '请先处理该房间的草稿或待确认消息' : '移除房间'"
+              @click.stop="remove(id)"
+            >✕</button>
+          </div>
+          <label v-if="manualId === id" class="drawer__manual" @click.stop>
+            请手动复制房间码
+            <input readonly :value="id" @focus="$event.target.select()" />
+          </label>
+          <DraftPreview v-if="draftRooms.includes(id)" :room-id="id" :read-draft="readDraft"
+            @discard="$emit('discard', id)" />
         </div>
       </section>
 
@@ -58,7 +68,7 @@
         <button type="button" class="drawer__action" @click="copyInvite">{{ linkState }}</button>
         <button type="button" class="drawer__action" @click="inviteId = ''">收起</button>
       </section>
-      <p v-if="notice"  class="drawer__notice">! {{ notice }}</p>
+      <p v-if="notice" role="alert" class="drawer__notice">! {{ notice }}</p>
     </div>
 
     <form class="drawer__foot" @submit.prevent="onSubmit">
@@ -72,6 +82,8 @@
 
 <script>
 import { focusDialog } from '../focusDialog'
+import DraftPreview from './DraftPreview.vue'
+import { copyText } from '../clipboard'
 import { ref, computed, nextTick, onBeforeUnmount } from 'vue'
 import { PUBLIC_ROOM_IDS, channelByRoomId } from '../theme/channels'
 
@@ -80,21 +92,26 @@ const COPIED_MS = 1000 // ⧉ → COPIED 的回显窗口，兼作防重复点击
 export default {
   directives: { focusDialog },
   name: 'RoomDrawer',
+  components: { DraftPreview },
   props: {
     rooms: { type: Array, default: () => [] }, // string[]：全部房间 id（含公共房）
     current: { type: String, default: '' },
     alerts: Boolean,
     busy: Boolean,
     draftRooms: { type: Array, default: () => [] },
+    readDraft: { type: Function, default: () => null },
     roomCap: { type: Number, default: 100 },
     botCounts: { type: Object, default: () => ({}) },
     counts: { type: Object, default: () => ({}) }, // roomId → 在线数（缺 key 显示 --）
     notice: { type: String, default: '' }, // '' | 'NO SUCH ROOM' | ...
   },
-  emits: ['toggle-alerts', 'join', 'create', 'remove', 'close'],
+  emits: ['discard', 'toggle-alerts', 'join', 'create', 'remove', 'close'],
   setup(props, { emit }) {
     const idDraft = ref('')
     const copiedId = ref('')
+    const manualId = ref('')
+    const copyingId = ref('')
+    let copySeq = 0
     let copyTimer = null
 
     // 公共区按 PUBLIC_ROOM_IDS 固定顺序；MY ROOMS 收纳其余 id（保持存储序）
@@ -131,26 +148,6 @@ export default {
       idDraft.value = ''
     }
 
-    // execCommand 兜底：老浏览器/非安全上下文无 navigator.clipboard 时经由隐藏 textarea 复制
-    function legacyCopy(text) {
-      try {
-        const ta = document.createElement('textarea')
-        ta.value = text
-        ta.readOnly = true
-        ta.style.position = 'fixed'
-        ta.style.left = '-9999px'
-        document.body.appendChild(ta)
-        try {
-          ta.select()
-          return document.execCommand('copy') === true
-        } finally {
-          document.body.removeChild(ta) // execCommand 抛错也要回收节点
-        }
-      } catch {
-        return false
-      }
-    }
-
     const invitePanel = ref(null)
     const inviteId = ref('')
     const qr = ref('')
@@ -171,12 +168,8 @@ export default {
     }
     async function copyInvite() {
       const link = inviteUrl.value
-      try {
-        await navigator.clipboard.writeText(link)
-        linkState.value = '已复制'
-      } catch {
-        linkState.value = legacyCopy(link) ? '已复制' : '请手动复制链接'
-      }
+      const ok = await copyText(link)
+      if (link === inviteUrl.value) linkState.value = ok ? '已复制' : '请手动复制链接'
     }
 
     function markCopied(roomId) {
@@ -188,23 +181,21 @@ export default {
       }, COPIED_MS)
     }
 
-    function copyId(roomId) {
-      if (copiedId.value === roomId) return // COPIED 窗口内重复点击：直接吞掉
-      let ok = false
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        try {
-          const r = navigator.clipboard.writeText(roomId)
-          if (r && typeof r.catch === 'function') r.catch(() => {})
-          ok = true
-        } catch {
-          ok = false
-        }
-      }
-      if (!ok) ok = legacyCopy(roomId)
+    async function copyId(roomId) {
+      if (copiedId.value === roomId || copyingId.value === roomId) return
+      const seq = ++copySeq
+      copyingId.value = roomId
+      manualId.value = ''
+      copiedId.value = ''
+      const ok = await copyText(roomId)
+      if (seq !== copySeq) return
+      copyingId.value = ''
       if (ok) markCopied(roomId)
+      else manualId.value = roomId
     }
 
     onBeforeUnmount(() => {
+      copySeq++
       if (copyTimer) {
         clearTimeout(copyTimer)
         copyTimer = null
@@ -214,7 +205,7 @@ export default {
     return {
       invitePanel, inviteId, qr, inviteUrl, share, copyInvite, linkState,
       idDraft,
-      copiedId,
+      copiedId, copyingId, manualId,
       publicRooms,
       privateRooms,
       displayName,
@@ -277,7 +268,7 @@ export default {
 }
 .drawer__action { margin: 6px 8px 14px 0; }
 .drawer__invite { text-align: center; line-height: 1.6; }
-.drawer__invite input { width: 100%; padding: 6px; background: #061006; color: inherit; border: 1px solid #1f2a1f; }
+.drawer__invite input { box-sizing: border-box; width: 100%; padding: 6px; background: #061006; color: inherit; border: 1px solid #1f2a1f; }
 .drawer__label {
   margin: 0 0 6px;
   font-size: 10px;
@@ -298,6 +289,24 @@ button.drawer__row, button.drawer__name {
   width: 100%; cursor: pointer;
 }
 button.drawer__name { border: 0; padding: 4px 0; }
+.drawer__row--private {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 4px 8px; padding-block: 8px; border-bottom-color: #1f2a1f;
+}
+.drawer__row--private .drawer__name { white-space: normal; overflow-wrap: anywhere; }
+.drawer__row--private .drawer__count { max-width: 104px; text-align: right; }
+.drawer__actions, .drawer__manual, .drawer__row--private .draft { grid-column: 1 / -1; }
+.drawer__actions { display: flex; gap: 8px; }
+.drawer__actions button { min-height: 34px; min-width: 38px; font-size: 12px; }
+.drawer__actions .drawer__remove { margin-left: auto; }
+.drawer__manual { font-size: 12px; color: #ffac80; cursor: text; }
+.drawer__manual input {
+  display: block; box-sizing: border-box; width: 100%; padding: 6px;
+  color: inherit; background: transparent; border: 1px solid currentColor;
+}
+@media (pointer: coarse) {
+  .drawer__actions button, .drawer__row--public, button.drawer__name { min-height: 44px; }
+}
 .drawer__privacy { color: #a1b3a8; line-height: 1.6; font-size: 12px; }
 .drawer button:disabled { opacity: .55; cursor: wait; }
 .drawer .drawer__remove:disabled { cursor: not-allowed; }

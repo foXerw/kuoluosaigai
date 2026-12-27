@@ -96,6 +96,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
   let landingRoom = null // connect(landingRoomId) 记录；重连时仅在从未入过房时兜底
   let pendingRoomAction = null // 'join' | 'create'：区分 rate 帧语境（房动作节流 vs 消息限速）
   let histWindow = null // { roomId, responses, timer }
+  const historyNotice = ref('')
   let noticeTimer = null
   let roomTimer = null
 
@@ -183,6 +184,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
   }
 
   function closeHistoryWindow() {
+    historyNotice.value = ''
     if (!histWindow) return
     clearTimeout(histWindow.timer)
     histWindow = null
@@ -190,13 +192,21 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
 
   function openHistoryWindow(roomId) {
     closeHistoryWindow()
+    historyNotice.value = '正在向在场设备请求历史消息…'
     const responses = []
     const timer = setTimeout(() => {
       histWindow = null
-      if (!responses.length) return
+      if (!responses.length) {
+        historyNotice.value = '在场设备没有返回历史消息'
+        return
+      }
       // 到点按开窗时的房间合并；responses 里的帧只读（mergeHistory 只取 .messages）。
       // 每房上限不在这里重复定义：mergeHistory 与 roomCache.replace 的默认 500 即唯一护栏常量（计划 Global Constraints）
-      const merged = mergeHistory(cache.get(roomId), responses)
+      const existing = cache.get(roomId)
+      const known = new Set(existing.map(row => row.id))
+      const merged = mergeHistory(existing, responses)
+      const added = merged.filter(row => !known.has(row.id)).length
+      historyNotice.value = added ? '已补充 ' + added + ' 条历史消息' : '未发现可补充的历史消息'
       cache.replace(roomId, merged)
       cacheRev.value += 1
     }, HISTORY_WINDOW_MS)
@@ -478,6 +488,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
     currentRoom,
     selfId,
     messages, // computed：当前房缓存 ∪ 本会话系统帧，ts 升序
+    historyNotice,
     online,
     rooms,
     counts,

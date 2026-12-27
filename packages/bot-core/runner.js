@@ -13,9 +13,7 @@ import { validBudget, estimatedCost } from './budget.js'
 // - 总延迟 = thinkMs 先睡 → LLM → typingDelay(回复长度) 补足封顶差额再睡
 //   （Math.min(think+typing, totalDelayCapMs) 由这里执行，rhythm 只产分量；
 //   打字时长必须知道回复长度，故拆两段，合计仍 ≤15000）。
-// - 自家发言服务器会回显（sendToRoom 不 except 发送者），B3 一律丢弃回显；
-//   发送成功时自推一条 local-* 镜像帧进 buffer，保证 LLM 上下文含自己的话、
-//   家族 streak 与冷却计量正确。
+// - 自家回显只确认本地镜像的权威 id 和时间，不触发决策。未确认的镜像不参与历史投票。
 // - history 窗口镜像 useChat.openHistoryWindow（2000ms、逐帧 roomId 双校验、
 //   切房/重进即关窗），但 merge 结果进自己的 ContextBuffer（B2，不碰 roomCache）。
 // - provider 配置校验在这里做（llm 对缺失配置会拼垃圾 URL 静默请求）：
@@ -23,7 +21,7 @@ import { validBudget, estimatedCost } from './budget.js'
 // - B9 红线：所有 error 文案经 redact() 兜底剥离 apiKey 子串；stop 原因均为
 //   固定安全文案（SLOW DOWN / NO SUCH ROOM / ROOM FULL / TOKEN 失效 / 配置缺失）。
 // - B11：退避重连与 rejoin 是 connection 的职责；runner 只在 onStatus 变化时镜像
-//   连接态，joined 回执清 rateStreak/冷却显示、rhythm 实例原样保留（预算/间隔连续）。
+//   连接态，joined 回执清 rateStreak、rhythm 实例原样保留（预算/间隔连续）。
 // Q7（P1 Task 1 观测端口）：B8 旧口径静默吞掉的非致命 LlmError 与降级停用（SLOW DOWN /
 // join 重试耗尽）现补发观测事件，供宿主（daemon logger）识别「哑巴 bot」：
 // - onEvent('error', { kind, message, fatal })：catch 分支每条 LlmError 必发；kind 取
@@ -36,6 +34,7 @@ import { validBudget, estimatedCost } from './budget.js'
 // （mergeHistory 已随包内化为例行相对导入 ./historyMerge.js，spec B2 白名单使命完成）。
 
 import { createContextBuffer } from './buffer.js'
+import { requestId } from './requestId.js'
 import { createRhythm, trailingFamilyStreak, RHYTHM_DEFAULTS } from './rhythm.js'
 import { buildSystemPrompt, buildMessages, buildTranscriptMessages, clampText } from './prompt.js'
 import { planReply, sampleTargetLength, HUMANIZE_DEFAULTS } from './humanize.js'
@@ -116,7 +115,7 @@ export function createBotRunner({
   let started = false
   let fatal = false // stop 时状态亮 error 还是 stopped
   let transport = 'connecting' // connection 最新上报
-  let cooling = false // rate 帧驱动的节奏冷却（显示态；rhythm 内部另有权威 cooldownUntil）
+  let coolingTimer = null
   let emittedStatus = null
   let errorText = null
 
@@ -126,11 +125,10 @@ export function createBotRunner({
   let requests = 0
   const budget = bot.budget
   let unpriced = false
-  const spent = { promptTokens: 0, completionTokens: 0 }
   function checkBudget() {
     if (!budget) return
     if (!validBudget(budget) || unpriced || requests >= budget.requests ||
-      estimatedCost(budget, spent) >= budget.limit) {
+      estimatedCost(budget, session) >= budget.limit) {
       stop(unpriced ? '缺少用量，预算保护已暂停调用' : '本次运行的费用或请求额度已用完，请检查预算', true)
       throw new Error('Budget guard')
     }
@@ -173,8 +171,31 @@ export function createBotRunner({
   let speaking = false
   let pendingJob = null
   let lastSentAt = null // 终审 #5：上一条实际发送时刻——minGap 约束的是发送时刻而非命中时刻
-  let roomEpoch = 0 // 切房/stop 递增：在途 runJob 回来发现 epoch 变了即作废（B7）
+  let roomEpoch = 0 // 切房/断线/限流/stop 递增：在途 runJob 回来发现 epoch 变了即作废（B7）
   let synthSeq = 0
+
+  // Key by the actual optimistic frame so eviction, clearing and room changes
+  // cannot leave an unbounded receipt queue or resurrect a dropped line.
+  const pendingEcho = new WeakMap()
+  function settleEcho(frame, rejected = false) {
+    if (!frame.requestId) return
+    const rows = buffer.all()
+    const index = rows.findIndex(row => pendingEcho.get(row) === frame.requestId)
+    if (index < 0) return
+    const local = rows[index]
+    if (!rejected) {
+      if (frame.text !== local.text || frame.badge !== local.badge ||
+        typeof frame.id !== 'string' || !frame.id || !Number.isFinite(frame.ts)) return
+      rows[index] = { ...local, id: frame.id, ts: frame.ts }
+      rateStreak = 0 // Only an accepted message breaks a streak of rejections.
+    } else {
+      rows.splice(index, 1)
+      session = { ...session, messages: Math.max(0, session.messages - 1) }
+    }
+    buffer.replace(rows)
+    rev++
+    patch(rejected ? { rev, session: { ...session } } : { rev })
+  }
 
   function patch(fields) {
     if (onState) onState({ rev, ...fields })
@@ -190,11 +211,13 @@ export function createBotRunner({
   function effectiveStatus() {
     if (!started) return fatal ? 'error' : 'stopped'
     if (!joined || transport !== 'open') return 'connecting'
-    return cooling ? 'cooling' : 'open'
+    return rhythm.cooldownRemaining() > 0 ? 'cooling' : 'open'
   }
 
   function pushStatus() {
     const s = effectiveStatus()
+    clearTimeout(coolingTimer)
+    coolingTimer = s === 'cooling' ? setTimeout(pushStatus, rhythm.cooldownRemaining()) : null
     if (s === emittedStatus) return
     emittedStatus = s
     patch({ status: s })
@@ -238,7 +261,7 @@ export function createBotRunner({
     // 协议红线（同 useChat）：绝不回给自家 selfId——服务器原路回显成环
     if (to == null || to === selfId) return
     if (frame.roomId !== connection.currentRoomId) return
-    const msgs = buffer.all()
+    const msgs = buffer.all().filter(row => !pendingEcho.has(row))
     if (!msgs.length) return
     const reply = historyReply(frame.roomId, to, msgs)
     if (reply) connection.send(reply)
@@ -265,8 +288,10 @@ export function createBotRunner({
   function handleMessage(frame) {
     // 防御性双保险（同 useChat 仅当前房入缓冲）：非当前房帧直接丢
     if (frame.roomId !== connection.currentRoomId) return
-    // B3：自己的帧绝不处理——不回显入缓冲、不触发决策（自家发言由发送侧镜像入 buffer）
-    if (nick && frame.nick === nick) return
+    if (nick && frame.nick === nick) {
+      settleEcho(frame)
+      return
+    }
 
     const text = typeof frame.text === 'string' ? frame.text : ''
     const mentions = !!bot.name && text.toLowerCase().includes(String(bot.name).toLowerCase())
@@ -289,6 +314,7 @@ export function createBotRunner({
       isFamily: fam.has(frame.nick) || String(frame.badge || '').startsWith('BOT·'),
       familyStreak: trailingFamilyStreak(buffer.all(), fam),
     })
+    if (emittedStatus === 'cooling' || rhythm.cooldownRemaining()) pushStatus()
     // Q9/§12 刹车（P1 Task 2）：decide 照常问 rhythm（冷却/streak/预算记账与掷骰
     // 时序不变），命中后、kick 前问 gate——静默窗内非点名不开口（不调 LLM、不发送）。
     // 点名放行由 gate.allowSpeak(true) 决定（Q9 精确化；Task 3 全局闸满时点名也拦）。
@@ -326,7 +352,7 @@ export function createBotRunner({
       try {
         res = await chatCompletion({
           beforeRequest() {
-            if (!started || epoch !== roomEpoch) throw new Error('Cancelled')
+            if (!started || epoch !== roomEpoch || rhythm.cooldownRemaining()) throw new Error('Cancelled')
             checkBudget()
           },
           provider,
@@ -364,15 +390,10 @@ export function createBotRunner({
         }
         return
       }
-      // Account even if the user switched rooms while the request was in flight.
-      if (budget) {
-        if (res.promptTokens <= 0 || res.completionTokens <= 0) unpriced = true
-        spent.promptTokens += res.promptTokens
-        spent.completionTokens += res.completionTokens
-      }
-      // B7 双保险其一：在途期间切房/停机 → 响应作废（连打字延迟都不掷）
-      if (!started || epoch !== roomEpoch) return
-
+      // A room change invalidates the reply, not the paid completion. Publish
+      // one counter for budget enforcement, the session and the deck totals.
+      if (!started) return
+      if (budget && (res.promptTokens <= 0 || res.completionTokens <= 0)) unpriced = true
       // token 用量按「一次成功的 LLM 调用」记一次——沉默/空回复同样产生真实花费，
       // 不能因为没发消息就漏记（messages 才按实际发出的条数逐条累加）。
       session = {
@@ -380,32 +401,28 @@ export function createBotRunner({
         promptTokens: session.promptTokens + res.promptTokens,
         completionTokens: session.completionTokens + res.completionTokens,
       }
+      patch({ session: { ...session } })
+      if (epoch !== roomEpoch) return
 
       let segments
       if (humanize) {
         // 沉默 → 整轮不发送、不记账、不掷 typing/afk（预算按“实际发出的消息”计）。
         // drowsy 时不拆段：迷糊的人不会连珠炮。
         const plan = planReply(res.text, { rng: humanizeRng, targetLen, allowSegments: !drowsy })
-        if (plan.silent) {
-          patch({ session: { ...session } })
-          return
-        }
+        if (plan.silent) return
         segments = plan.segments
       } else {
         const text = clampText(res.text) // B6：发送前必截（llm 只 trim 不截断）
         segments = text ? [text] : []
       }
-      if (!segments.length) {
-        patch({ session: { ...session } }) // B6：空回复不发，但 token 账照记
-        return
-      }
+      if (!segments.length) return
 
       const typing = rhythm.typingDelay(segments.join('').length)
       // 合计封顶 Math.min(think+typing, 15000)：第二段只补差值（drowsy 用加长后的 thinkMs）
       await sleep(Math.max(0, Math.min(typing, RHYTHM_DEFAULTS.totalDelayCapMs - thinkMs)))
       if (!started || epoch !== roomEpoch) return
       // rate 帧可能在 think/typing 期间到达：进入发送循环前就复查冷却，首段也不硬发。
-      if (cooling) return
+      if (rhythm.cooldownRemaining()) return
       // B7 双保险其二：触发帧所在房必须仍是当前房
       if (job.frame && job.frame.roomId !== connection.currentRoomId) return
 
@@ -419,32 +436,32 @@ export function createBotRunner({
           // 带进新房，也不在限速冷却中硬发。
           if (!started || epoch !== roomEpoch) return
           if (job.frame && job.frame.roomId !== connection.currentRoomId) return
-          if (cooling) return
+          if (rhythm.cooldownRemaining()) return
         }
         const text = Array.from(segments[i] || '').slice(0, 280).join('')
         if (!text) continue
-        if (!connection.send({ type: 'message', text, badge })) return // 非 open 静默放弃
+        const receipt = requestId()
+        const roomId = connection.currentRoomId
+        if (!connection.send({ type: 'message', roomId, requestId: receipt, text, badge })) return // 非 open 静默放弃
 
         // —— 每段发送成功各自记账 ——
         lastSentAt = now() // 终审 #5：排队轰炸防御的锚点
         synthSeq += 1
-        buffer.push({
+        const local = {
           type: 'message',
-          // bot.id 段防家族跨 bot 撞号——否则两 bot 各有 local-1 且内容不同，
-          // 响应 history-req 时被 mergeHistory 误判「同 id 跨响应者冲突」双双丢弃（审查轮 1）
-          id: `local-${bot.id}-${synthSeq}`, // local- 前缀与服务器 id 命名空间隔离；服务器回显走 B3 丢弃不重复
-          ts: now(),
-          roomId: connection.currentRoomId,
+          id: `local-${bot.id}-${synthSeq}`,
+          ts: lastSentAt,
+          roomId,
           nick,
           badge,
           text,
-        })
+        }
+        pendingEcho.set(local, receipt)
+        buffer.push(local)
         rev += 1
         // 小时计数/最小间隔逐条推进；AFK 骰整轮只掷一次（分段是一个社交动作）。
         rhythm.noteSpoken({ rollAfk: !afkRolled })
         afkRolled = true
-        rateStreak = 0 // 成功发言打断 rate 连续计数（B4「连续」口径）
-        cooling = false
         session = { ...session, messages: session.messages + 1 }
         hourCount = rhythm.status().hourCount
         patch({ rev, session: { ...session }, hourCount })
@@ -485,7 +502,6 @@ export function createBotRunner({
         selfId = frame.selfId
         joinErrors = 0
         clearJoinRetry()
-        cooling = false // B11：重进房冷却显示重置（rhythm 实例与预算状态原样保留）
         rateStreak = 0
         patch({ roomId: frame.roomId })
         pushStatus()
@@ -501,16 +517,21 @@ export function createBotRunner({
       case 'message':
         handleMessage(frame)
         return
+      case 'error':
+        settleEcho(frame, true)
+        return
       case 'rate':
         if (!joined) return handleJoinError({ reason: 'rate' })
-        rhythm.penalize() // B4：翻倍或掷全新冷却
+        settleEcho(frame, true)
+        roomEpoch++ // Cancel queued work, thinking, retries and unsent segments.
+        pendingJob = null
+        rhythm.penalize()
         rateStreak += 1
         if (rateStreak >= RATE_STOP_AT) {
           onEvent?.('warn', { reason: 'SLOW DOWN' }) // Q7：限流三连降级停用，报因先于 stopped
           stop('SLOW DOWN', true)
           return
         }
-        cooling = true
         pushStatus()
         return
       case 'history-req':
@@ -522,7 +543,7 @@ export function createBotRunner({
         if (frame.roomId !== histWindow.roomId) return
         collectHistoryResponse(histWindow.responses, frame, selfId)
         return
-      // presence/join/leave/counts/created/error/未知帧：静默忽略（同 v1，bot 无系统行视图）
+      // presence/join/leave/counts/created/未知帧：静默忽略（同 v1，bot 无系统行视图）
     }
   }
 
@@ -586,6 +607,7 @@ export function createBotRunner({
     if (!started) return
     started = false
     fatal = isFatal
+    clearTimeout(coolingTimer)
     joined = false
     clearAdmission()
     roomEpoch += 1 // 在途 runJob 回来即作废
@@ -648,7 +670,7 @@ export function createBotRunner({
    */
   function pokeIdle(opts = {}) {
     if (!started || !rhythm || !connection) return
-    if (!joined || transport !== 'open') return // 连接未开：不发请求白烧 token（preRolled 同样保留此门禁）
+    if (!joined || transport !== 'open' || rhythm.cooldownRemaining()) return // 连接未开或冷却中：不发请求白烧 token（preRolled 同样保留此门禁）
     // Q9/§12 刹车：闲置发起属「非点名主动开口」，静默窗内直接静默——放在掷骰之前，
     // 不消耗 rng、不动 rhythm 状态。deck 的 onGlobalTick 已有同名前置判定，此处兜底
     // 直调 pokeIdle 的路径（含 preRolled：tick 与 poke 之间恰好跨入窗内时宁默不烧）。

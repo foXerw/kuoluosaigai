@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import RoomDrawer from '../src/components/RoomDrawer.vue'
 import { PUBLIC_ROOM_IDS } from '../src/theme/channels'
 
@@ -141,12 +141,35 @@ describe('RoomDrawer', () => {
 
   // ---------- 复制：剪贴板、COPIED 计时、防重复、兜底、卸载清理 ----------
 
+  it('waits for clipboard confirmation, then offers the complete code when both methods fail', async () => {
+    const exec = stubExecCommand(false)
+    const w = mountDrawer({ rooms: ['abc123'] })
+    try {
+      let rejectCopy
+      const write = stubClipboard()
+      write.mockImplementation(() => new Promise((resolve, reject) => { rejectCopy = reject }))
+      await w.get('.drawer__copy').trigger('click')
+      expect(w.get('.drawer__copy').text()).toBe('⧉')
+      expect(w.get('.drawer__copy').element.disabled).toBe(true)
+      rejectCopy(new Error('denied'))
+      await flushPromises()
+      expect(w.text()).not.toContain('COPIED')
+      expect(w.get('.drawer__manual input').element.value).toBe('abc123')
+      expect(w.emitted('join')).toBeUndefined()
+    } finally {
+      exec.restore()
+      w.unmount()
+    }
+  })
+
+
   it('点 ⧉：clipboard.writeText(id)，按钮 1s 内显示 COPIED，到期恢复 ⧉', async () => {
     vi.useFakeTimers()
     const writeText = stubClipboard()
     const w = mountDrawer({ rooms: [...PUBLIC_ROOM_IDS, 'abc123'] })
     const copyBtn = () => w.find('.drawer__copy')
     await copyBtn().trigger('click')
+    await flushPromises()
     expect(writeText).toHaveBeenCalledWith('abc123')
     expect(copyBtn().text()).toBe('COPIED')
     vi.advanceTimersByTime(1000)
@@ -182,6 +205,7 @@ describe('RoomDrawer', () => {
     try {
       const w = mountDrawer({ rooms: ['abc123'] })
       await w.find('.drawer__copy').trigger('click')
+      await flushPromises()
       expect(exec.fn).toHaveBeenCalledWith('copy')
       expect(w.find('.drawer__copy').text()).toBe('COPIED')
       w.unmount()
@@ -213,6 +237,7 @@ describe('RoomDrawer', () => {
     stubClipboard()
     const w = mountDrawer({ rooms: ['abc123'] })
     await w.find('.drawer__copy').trigger('click')
+    await flushPromises()
     expect(vi.getTimerCount()).toBe(1)
     w.unmount()
     expect(vi.getTimerCount()).toBe(0)

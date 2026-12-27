@@ -12,8 +12,8 @@
         :class="{ 'chat__btn--on': rulesOpen }"
         @click="toggleRules"
       >[RULES ?]</button>
-      <span class="chat__meta" title="在线连接总数，包含机器人和多个标签页">
-        <template v-if="joined">{{ online }} online<span v-if="botsHere"> · {{ botsHere }} BOT</span> · </template>
+      <span class="chat__meta" title="连接数包含多个标签页，BOT 为自行标记的机器人">
+        <template v-if="joined">{{ online }} online<span v-if="botsHere"> · {{ botsHere }} BOT（自报）</span> · </template>
         {{ statusLabel }}
       </span>
       <button class="chat__close" aria-label="关闭聊天室" @click="requestClose">✕</button>
@@ -22,7 +22,8 @@
     <div v-if="!url" class="chat__offline">频道离线 · channel offline</div>
 
     <template v-else>
-      <div ref="listEl" v-memo="[messages]" class="chat__msgs" @scroll="onScroll">
+      <div ref="listEl" v-memo="[messages, historyNotice]" class="chat__msgs" @scroll="onScroll">
+        <p v-if="historyNotice" class="chat__history" role="status">{{ historyNotice }}</p>
         <div v-for="m in messages" :key="rowKey(m)" class="chat__row">
           <span class="chat__time">{{ fmt(m.ts) }}</span>
           <template v-if="m.type === 'message'">
@@ -49,7 +50,8 @@
         <span>{{ botsHere ? '仅你和已标记的 BOT · 找其他频道' : '频道待机 · 这里只有你' }}</span>
         <span v-if="!messages.length" class="chat__topic">{{ topic }}</span>
         <button v-if="activeChannel" type="button" @click="join(activeChannel.roomId)">
-          前往 {{ activeChannel.prefix }} · {{ counts[activeChannel.roomId] }} 个连接<span v-if="botCounts[activeChannel.roomId]"> · {{ botCounts[activeChannel.roomId] }} BOT</span>
+          前往 {{ activeChannel.prefix }} · {{ counts[activeChannel.roomId] }} 个连接<span v-if="botCounts[activeChannel.roomId]"> · {{ botCounts[activeChannel.roomId] }} BOT（自报）</span>
+          <span class="chat__hint">{{ activeChannel.hint }}</span>
         </button>
         <button type="button" @click="toggleDrawer">查看频道人数</button>
         <button type="button" @click="createPrivate">新建房间并邀请</button>
@@ -100,6 +102,8 @@
       :busy="joining || status !== 'open'"
       :room-cap="roomCap"
       :draft-rooms="draftRooms"
+      :read-draft="readDraft"
+      @discard="discardDraft"
       @join="join"
       @create="create"
       @remove="removeRoom"
@@ -336,6 +340,7 @@ export default {
       joining: chat.joining,
       roomCap: chat.roomCap,
       messages: chat.messages,
+      historyNotice: chat.historyNotice,
       online: chat.online,
       rooms: chat.rooms,
       counts: chat.counts,
@@ -494,6 +499,14 @@ export default {
   padding: 5px 8px; border: 1px solid currentColor;
 }
 .chat__topic { flex-basis: 100%; opacity: .8; }
+.chat__hint { display: block; opacity: .85; }
+.chat__history { margin: 0 0 8px; font-size: 12px; color: #a1b3a8; }
+@media (max-height: 440px) {
+  .chat__alone { max-height: 26dvh; overflow-y: auto; gap: 4px 8px; padding: 4px 10px; }
+  .chat__privacy { font-size: 11px; padding: 3px 10px; }
+  .chat__top, .chat__input { padding-block: 5px; }
+  .chat__msgs { padding-block: 6px; }
+}
 .chat__privacy { color: #a1b3a8; margin: 0; padding: 6px 16px; }
 .chat__delivery, .chat__counter.over { color: #ffac80; }
 .chat__counter { opacity: .8; }

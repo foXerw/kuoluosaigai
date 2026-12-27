@@ -11,3 +11,4 @@ export { mergeHistory, collectHistoryResponse, historyReply, HISTORY_RES_MAX } f
 export { HEARTBEAT_MS, HOUR_MS } from './timing.js'
 export { createNullLease, createDeck, CONFIG_KEY, SCHEMA_VERSION, MAX_BOTS, PROVIDER_PRESETS, DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE } from './deck.js'
 export { validBudget, estimatedCost } from './budget.js'
+export { requestId } from './requestId.js'

@@ -2,11 +2,12 @@
 // WebSockets. Keep the whole exercise on loopback with temporary registries.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { createServer } from '../server/index.js'
+import { createBotRunner } from '../packages/bot-core/index.js'
 
 async function enterRoom(browser, errors, port, width, room = 'nebula') {
   const page = await browser.newPage({ viewport: { width, height: 840 }, reducedMotion: 'reduce' })
@@ -20,22 +21,12 @@ async function enterRoom(browser, errors, port, width, room = 'nebula') {
 }
 
 test('production chat handles delivery, full rooms and private drafts across a switch', { timeout: 60000 }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'kuo-browser-'))
-  const server = createServer({
-    roomsFile: join(root, 'rooms.log'), devicesFile: join(root, 'devices.json'), roomCap: 2,
-  })
-  const port = await server.start(0, '127.0.0.1')
-  const origin = 'http://127.0.0.1:' + port
-  let browser
-  t.after(async () => {
-    await browser?.close()
-    await server.close()
-    await rm(root, { recursive: true, force: true })
-  })
+  const { errors, enter, origin, devicesFile } = await isolatedChat(t, 2)
   assert.equal((await fetch(origin + '/readyz')).status, 204)
-  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined })
-  const errors = []
-  const enter = width => enterRoom(browser, errors, port, width)
+  await writeFile(devicesFile, '{')
+  assert.equal((await fetch(origin + '/readyz')).status, 503)
+  await writeFile(devicesFile, JSON.stringify({ version: 1, devices: {} }))
+  assert.equal((await fetch(origin + '/readyz')).status, 204)
   const first = await enter(1280)
   await first.locator('.chat__field:enabled').waitFor()
   const second = await enter(390)
@@ -114,5 +105,109 @@ test('a new private invite works on an already running second slot and drafts su
   await mobile.getByText('等待确认…').waitFor({ state: 'hidden' })
   assert.equal(await field.inputValue(), '')
   assert.equal(await mobile.locator('.chat__body').count(), 1)
+  assert.deepEqual(errors, [])
+})
+
+async function isolatedChat(t, roomCap) {
+  const root = await mkdtemp(join(tmpdir(), 'kuo-browser-'))
+  const server = createServer({
+    roomsFile: join(root, 'rooms.log'), devicesFile: join(root, 'devices.json'), roomCap,
+  })
+  let browser
+  t.after(async () => {
+    await browser?.close()
+    await server.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  const port = await server.start(0, '127.0.0.1')
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined })
+  const errors = []
+  return {
+    errors,
+    devicesFile: join(root, 'devices.json'),
+    origin: 'http://127.0.0.1:' + port,
+    url: 'ws://127.0.0.1:' + port,
+    enter: (width, room) => enterRoom(browser, errors, port, width, room),
+  }
+}
+
+test('a browser and bot corroborate the full exchange for a newcomer', { timeout: 45000 }, async t => {
+  const { errors, url, enter } = await isolatedChat(t, 3)
+  const first = await enter(390)
+  await first.locator('.chat__field:enabled').waitFor()
+  let calls = 0
+  const runner = createBotRunner({
+    bot: { id: 'nova', name: 'Nova', persona: 'helper', roomId: 'nebula', chattiness: 50, model: 'stub' },
+    provider: { baseUrl: 'https://example.invalid/v1', apiKey: 'stub' },
+    wsUrl: url,
+    rng: () => 0,
+    sleep: async () => {},
+    fetchImpl: async () => {
+      calls++
+      return { ok: true, status: 200, json: async () => ({
+        choices: [{ message: { content: '在这里' } }],
+        usage: { prompt_tokens: 118, completion_tokens: 13 },
+      }) }
+    },
+  })
+  t.after(() => runner.stop())
+  runner.start()
+  await first.locator('.chat__meta').filter({ hasText: '1 BOT' }).waitFor()
+  await first.locator('.chat__field').fill('Nova 在吗')
+  await first.locator('.chat__field').press('Enter')
+  await first.locator('.chat__body').filter({ hasText: '在这里' }).waitFor()
+  const next = await enter(320)
+  await next.locator('.chat__history').filter({ hasText: '已补充 2 条' }).waitFor()
+  assert.deepEqual(await next.locator('.chat__body').allTextContents(), await first.locator('.chat__body').allTextContents())
+  assert.equal(calls, 1)
+  assert.deepEqual(errors, [])
+})
+
+test('a full private room still allows explicit draft recovery and discard at 320px', { timeout: 45000 }, async t => {
+  const { errors, enter } = await isolatedChat(t, 1)
+  const page = await enter(320)
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: () => Promise.reject(new DOMException('Denied', 'NotAllowedError')) },
+      configurable: true,
+    })
+    document.execCommand = () => false
+  })
+  await page.getByRole('button', { name: '新建房间并邀请' }).click()
+  const row = page.locator('.drawer__row--private')
+  await row.locator('.drawer__copy').click()
+  const fallback = row.locator('.drawer__manual input')
+  const room = await fallback.inputValue()
+  assert.match(room, /^[a-z0-9]{6}$/)
+  assert.doesNotMatch(await row.innerText(), /COPIED/)
+  await page.locator('.drawer__close').click()
+  const field = page.locator('.chat__field')
+  const text = '仍然留在这个私房里'
+  await field.fill(text)
+  await page.locator('.chat__btn--rooms').click()
+  await page.locator('.drawer__row--public').filter({ hasText: 'AMBER' }).click()
+  await page.locator('.chat__chan').filter({ hasText: 'AMBER' }).waitFor()
+  const other = await enter(390, room)
+  await other.locator('.chat__field:enabled').waitFor()
+  await row.locator('.drawer__name').click()
+  await page.locator('.drawer__notice').filter({ hasText: 'ROOM FULL' }).waitFor()
+  assert.equal(await row.locator('.drawer__name').evaluate(el => el.scrollWidth <= el.clientWidth), true)
+  assert.equal(await row.locator('textarea').count(), 0)
+  await row.getByText('查看草稿').click()
+  assert.equal(await row.locator('textarea').inputValue(), text)
+  assert.equal(await row.locator('textarea').isEditable(), false)
+  await row.getByText('复制草稿').click()
+  await row.getByText('请选中文字手动复制').waitFor()
+  await row.getByText('丢弃草稿').click()
+  await row.getByText('取消').click()
+  assert.equal(await row.locator('.drawer__remove').isDisabled(), true)
+  assert.equal(await field.inputValue(), '')
+  assert.equal(await page.evaluate(s => JSON.stringify([localStorage, sessionStorage]).includes(s), text), false)
+  await row.getByText('丢弃草稿').click()
+  await row.getByText('确认丢弃').click()
+  assert.equal(await row.locator('.drawer__remove').isEnabled(), true)
+  assert.equal(await row.locator('textarea').count(), 0)
+  assert.equal(await page.locator('.chat__body').count(), 0)
+  assert.equal(await other.locator('.chat__body').count(), 0)
   assert.deepEqual(errors, [])
 })
