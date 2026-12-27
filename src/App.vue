@@ -115,12 +115,12 @@ export default {
     // P3c：远端设备 store（配对/远端 deck）。构造只读 localStorage，不建连。
     this.remoteStore = createRemoteStore({ wsUrl: this.wsUrl })
     if (typeof window !== 'undefined') {
-      window.addEventListener('beforeunload', this.onUnload)
+      window.addEventListener('pagehide', this.onUnload)
     }
   },
   beforeUnmount() {
     if (typeof window !== 'undefined') {
-      window.removeEventListener('beforeunload', this.onUnload)
+      window.removeEventListener('pagehide', this.onUnload)
     }
     this.botStore.dispose()
     if (this.remoteStore) this.remoteStore.dispose()
@@ -153,7 +153,9 @@ export default {
     },
     // B12：关页面/刷新前停全部 runner、释放租约、冲刷用量——
     // 否则其他标签页被死租约挡 45s，且本会话 token 用量丢失
-    onUnload() {
+    // Navigation can be cancelled while confirming an unsent draft.
+    onUnload(event) {
+      if (event?.persisted) return
       this.botStore.dispose()
       if (this.remoteStore) this.remoteStore.dispose()
     },

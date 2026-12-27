@@ -34,12 +34,15 @@
         </div>
       </div>
       <button v-if="!atBottom" class="chat__latest" @click="scrollToBottom">↓ 回到最新</button>
-      <p v-if="status !== 'open' && error" class="chat__err">连接失败（{{ error }}）—— 多半是代理/防火墙拦截了 WebSocket</p>
+      <p v-if="status !== 'open' && error" class="chat__err">{{ error.startsWith('入房') ? error : `连接失败（${error}），正在重试` }}</p>
       <div v-if="roomError" class="chat__delivery" role="alert">
         <span>{{ roomError === 'ROOM FULL' ? '房间已满' : roomError === 'NO SUCH ROOM' ? '房间不存在' : '暂时无法入房' }} · {{ roomError }}</span>
         <button type="button" @click="retryJoin">重新加入</button>
         <button type="button" @click="toggleDrawer">选择其他房间</button>
       </div>
+      <p v-if="joined && joinNotice && !drawerOpen" class="chat__delivery" role="alert">
+        {{ joinNotice === 'ROOM FULL' ? '目标房间已满' : joinNotice === 'NO SUCH ROOM' ? '目标房间不存在' : '暂时无法切换' }}，仍在 {{ roomLabel }}
+      </p>
       <div v-if="alone" class="chat__alone">
         <span>{{ botsHere ? '仅你和已标记的 BOT · 找其他频道' : '频道待机 · 这里只有你' }}</span>
         <span v-if="!messages.length" class="chat__topic">{{ topic }}</span>
@@ -83,6 +86,9 @@
       :alerts="alerts"
       @toggle-alerts="toggleAlerts"
       :notice="joinNotice"
+      :busy="joining || status !== 'open'"
+      :room-cap="roomCap"
+      :draft-rooms="draftRooms"
       @join="join"
       @create="create"
       @remove="removeRoom"
@@ -167,7 +173,7 @@ export default {
       PUBLIC_ROOM_IDS.includes(chat.currentRoom.value))
     const activeChannel = computed(() => CHANNELS
       .filter(({ roomId }) => roomId !== chat.currentRoom.value &&
-        chat.counts.value[roomId] > 0 && chat.counts.value[roomId] < 100)
+        chat.counts.value[roomId] > 0 && chat.counts.value[roomId] < chat.roomCap.value)
       .sort((a, b) => {
         const others = id => chat.counts.value[id] - (chat.botCounts.value[id] || 0)
         return others(b.roomId) - others(a.roomId)
@@ -192,6 +198,7 @@ export default {
       if (!props.url) return 'offline'
       if (chat.status.value === 'open' && !chat.canSend.value) {
         if (chat.roomError.value) return '未入房'
+        if (chat.joined.value && chat.joining.value) return '正在切换…'
         return chat.currentRoom.value ? '正在回房…' : '正在入房…'
       }
       return { connecting: 'connecting…', open: 'connected', closed: 'offline' }[chat.status.value] || 'offline'
@@ -310,6 +317,8 @@ export default {
       error: chat.error,
       nick: chat.nick,
       currentRoom: chat.currentRoom,
+      joining: chat.joining,
+      roomCap: chat.roomCap,
       messages: chat.messages,
       online: chat.online,
       rooms: chat.rooms,

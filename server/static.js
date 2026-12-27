@@ -63,15 +63,52 @@ function fail(res, status, message) {
   res.end(message)
 }
 
-export async function assetsReady() {
+// Read only our bounded Vite entry and build inventory. Do not follow the
+// SPA fallback when checking assets or depend on a browser's gzip support.
+async function readMetadata(root, name) {
+  const asset = await openAsset(root, name)
+  if (!asset) return null
   try {
-    const asset = await openAsset(await realpath(DIST_DIR), 'index.html')
+    if (!asset.stat.size || asset.stat.size > 256 * 1024) throw new Error('Invalid build metadata')
+    return await asset.handle.readFile('utf8')
+  } finally {
+    await asset.handle.close()
+  }
+}
+
+async function checkAssets() {
+  const root = await realpath(DIST_DIR)
+  const html = await readMetadata(root, 'index.html')
+  if (!html) return false
+  // Also support deployments built before the inventory was introduced.
+  const inventory = await readMetadata(root, 'build-assets.json')
+  const sizes = inventory === null ? {} : JSON.parse(inventory)
+  if (!sizes || typeof sizes !== 'object' || Array.isArray(sizes)) return false
+  const files = new Map(Object.entries(sizes))
+  if (files.size > 512 || [...files.values()].some(size => !Number.isSafeInteger(size) || size <= 0)) return false
+  let hasEntry = false
+  for (const match of html.matchAll(/<(script|link)\b[^>]*?\b(?:src|href)=["']([^"'?#]+)[^"']*["'][^>]*>/gi)) {
+    const name = match[2].replace(/^\//, '')
+    if (!/\.(?:js|mjs|css)$/i.test(name)) continue
+    if (match[1].toLowerCase() === 'script' && /\.m?js$/i.test(name)) hasEntry = true
+    if (!files.has(name)) files.set(name, null)
+  }
+  if (!hasEntry) return false
+  for (const [name, size] of files) {
+    const asset = await openAsset(root, name)
     if (!asset) return false
     await asset.handle.close()
-    return asset.stat.size > 0
-  } catch {
-    return false
+    if (!asset.stat.size || (size !== null && asset.stat.size !== size)) return false
   }
+  return true
+}
+
+// Concurrent probes may share one scan. Never retain a positive result
+// across checks: a failed deployment can replace assets in the same path.
+let scanning
+export function assetsReady() {
+  scanning ??= checkAssets().catch(() => false).finally(() => { scanning = null })
+  return scanning
 }
 
 export async function serveStatic(req, res) {

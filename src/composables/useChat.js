@@ -7,6 +7,8 @@ const BACKOFF = [1000, 2000, 5000]
 const NICK_KEY = 'kuoluosaigai:nick'
 const NICK_RE = /^ANON-[A-HJ-NP-Z2-9]{4}$/ // 与服务端 NICK_CHARS 一致（剔除 O/I/0/1）
 const HISTORY_WINDOW_MS = 2000 // spec §7：history-res 收集窗口
+const ROOM_ACK_MS = 10000
+const COUNT_BATCH = 50
 const NOTICE_MS = 5000 // joinNotice 自动清除
 // 每房本会话系统行封顶（丢最旧）：对应服务端切房成功节流 switchLimit=20/60s——
 // 高频 ping-pong 切房时两房的 join/leave/presence/rate 会持续灌入 sysByRoom，无界增长会冻死标签页
@@ -42,12 +44,11 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
   const canSend = computed(() => status.value === 'open' && joined.value && !joining.value)
   function resetMembership() {
     joined.value = false
-    joining.value = false
+    finishRoomAction()
     roomError.value = ''
     online.value = 0
     botsHere.value = 0
     selfId.value = null
-    pendingRoomAction = null
     closeHistoryWindow()
   }
   const selfId = ref(null)
@@ -56,6 +57,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
   const counts = ref({})
   const botCounts = ref({})
   const botsHere = ref(0)
+  const roomCap = ref(100)
   const expiries = new Map()
   function clearCounts() {
     for (const timer of expiries.values()) clearTimeout(timer)
@@ -64,6 +66,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
     botCounts.value = {}
   }
   function updateCounts(frame) {
+    if (Number.isSafeInteger(frame.roomCap) && frame.roomCap > 0) roomCap.value = frame.roomCap
     for (const [id, count] of Object.entries(frame.counts)) {
       if (!Number.isSafeInteger(count) || count < 0) continue
       counts.value[id] = count
@@ -94,6 +97,44 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
   let pendingRoomAction = null // 'join' | 'create'：区分 rate 帧语境（房动作节流 vs 消息限速）
   let histWindow = null // { roomId, responses, timer }
   let noticeTimer = null
+  let roomTimer = null
+
+  function finishRoomAction() {
+    clearTimeout(roomTimer)
+    roomTimer = null
+    joining.value = false
+    pendingRoomAction = null
+  }
+
+  // A lost join acknowledgement leaves server membership uncertain. Retire
+  // the socket before allowing sends and rejoin the last confirmed room.
+  // Never repeat a create automatically or send a queued draft.
+  function requestRoom(frame) {
+    if (joining.value || !sendFrame(frame)) return false
+    const socket = ws
+    joining.value = true
+    roomError.value = ''
+    joinNotice.value = ''
+    pendingRoomAction = frame.type
+    roomTimer = setTimeout(() => {
+      if (ws !== socket) return
+      ws = null
+      resetMembership()
+      clearCounts()
+      status.value = 'closed'
+      error.value = '入房确认超时，正在重新连接'
+      try { socket.close() } catch { /* stale socket events are ignored */ }
+      scheduleRetry()
+    }, ROOM_ACK_MS)
+    return true
+  }
+
+  function scheduleRetry() {
+    clearTimeout(retryTimer)
+    const delay = BACKOFF[Math.min(retries, BACKOFF.length - 1)]
+    retries += 1
+    retryTimer = setTimeout(openSocket, delay)
+  }
 
   // 当前房视图 = 消息缓存 ∪ 本会话该系统帧，ts 升序。
   // 永远返回新数组：cache.get 返回的是内部活数组，不得作为长命视图外泄；
@@ -119,7 +160,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
   }
 
   function setNotice(text) {
-    joining.value = false
+    finishRoomAction()
     if (!joined.value) roomError.value = text
     joinNotice.value = text
     if (noticeTimer) clearTimeout(noticeTimer)
@@ -157,9 +198,9 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
 
   function handleJoined(frame) {
     joined.value = true
-    joining.value = false
+    finishRoomAction()
     roomError.value = ''
-    pendingRoomAction = null
+    retries = 0
     // 入房成功即清提示：NO SUCH ROOM/ROOM FULL/SLOW DOWN 的假报错不得存活到 joined 之后；
     // 5s 定时器一并取消（定时器同一性）——防止陈旧到期回调把之后的新提示提前清掉
     if (noticeTimer) {
@@ -235,7 +276,13 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
         handleJoined(frame)
         break
       case 'join-error':
-        pendingRoomAction = null
+        if (frame.reason === 'full' || frame.reason === 'unknown') {
+          // An occupancy snapshot can go stale between rendering and click.
+          clearTimeout(expiries.get(frame.roomId))
+          expiries.delete(frame.roomId)
+          delete counts.value[frame.roomId]
+          delete botCounts.value[frame.roomId]
+        }
         if (frame.reason === 'unknown') setNotice('NO SUCH ROOM')
         else if (frame.reason === 'full') setNotice('ROOM FULL')
         else setNotice('JOIN FAILED')
@@ -243,7 +290,6 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
       case 'created':
         // 建房回执：ID 立即落「我的房间」（防 created↔joined 之间断线把 ID 弄丢）；
         // 选房/在线数/selfId 等一律由随后的 joined 统一处理
-        pendingRoomAction = null
         if (typeof frame.roomId === 'string' && frame.roomId !== '') {
           rooms.value = addRoom(frame.roomId)
         }
@@ -304,7 +350,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
     const sock = ws
     ws.onopen = () => {
       if (ws !== sock) return
-      retries = 0
+      if (!currentRoom.value && !landingRoom) retries = 0
       status.value = 'open'
       // 重连优先回断开前所在房；从未入过房则回落地房（Review Focus #5）
       const target = currentRoom.value || landingRoom
@@ -323,6 +369,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
     ws.onclose = (ev) => {
       if (ws !== sock) return
       resetMembership()
+      clearCounts()
       status.value = 'closed'
       ws = null
       if (closedByUser) return
@@ -330,9 +377,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
       error.value = code ? `close ${code}` : 'close'
       // 1006=异常断开（代理/防火墙拦截 WebSocket 升级的典型表现）；1005=无状态码
       console.warn(`[ws] closed (${code ?? 'no code'}) — 目标 ${url}；1006 通常意味着代理/防火墙拦截了升级`)
-      const delay = BACKOFF[Math.min(retries, BACKOFF.length - 1)]
-      retries += 1
-      retryTimer = setTimeout(openSocket, delay)
+      scheduleRetry()
     }
     ws.onerror = () => {
       if (ws !== sock) return
@@ -352,17 +397,11 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
 
   function join(roomId) {
     if (typeof roomId !== 'string' || roomId === '') return
-    if (!sendFrame({ type: 'join', roomId })) return
-    joining.value = true
-    roomError.value = ''
-    pendingRoomAction = 'join' // 挂起标记：此后第一帧 rate 判为房动作节流
+    return requestRoom({ type: 'join', roomId })
   }
 
   function create() {
-    if (!sendFrame({ type: 'create' })) return
-    joining.value = true
-    roomError.value = ''
-    pendingRoomAction = 'create'
+    return requestRoom({ type: 'create' })
   }
 
   function send(text, requestId) {
@@ -375,7 +414,9 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
 
   function refreshCounts(ids = rooms.value) {
     if (!Array.isArray(ids)) return
-    sendFrame({ type: 'counts', roomIds: ids })
+    for (let i = 0; i < ids.length; i += COUNT_BATCH) {
+      if (!sendFrame({ type: 'counts', roomIds: ids.slice(i, i + COUNT_BATCH) })) break
+    }
   }
 
   function removeRoom(roomId) {
@@ -427,7 +468,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
     rooms,
     counts,
     botCounts, botsHere, clearCounts,
-    joinNotice, joined, roomError, canSend,
+    joinNotice, joined, joining, roomCap, roomError, canSend,
     retryJoin: () => join(currentRoom.value || landingRoom),
     connect, // connect(landingRoomId)：open 后 join 它；重连优先断开前 currentRoom
     disconnect,

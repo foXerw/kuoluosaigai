@@ -16,10 +16,11 @@
           :key="id"
           class="drawer__row drawer__row--public"
           :class="{ 'is-current': id === current }"
+          :disabled="busy"
           @click="join(id)"
         >
           <span class="drawer__dot" :style="{ color: dotColor(id) }">●</span>
-          <span class="drawer__name">{{ displayName(id) }}</span>
+          <span class="drawer__name">{{ displayName(id) }}<small v-if="draftRooms.includes(id)"> · 草稿</small></span>
           <span class="drawer__count">{{ countOf(id) }}<span v-if="botCounts[id]"> · {{ botCounts[id] }} BOT</span></span>
         </button>
       </section>
@@ -35,7 +36,7 @@
           @click="join(id)"
         >
           <span class="drawer__dot">●</span>
-          <button type="button" class="drawer__name" @click.stop="join(id)" :aria-label="'加入房间 ' + id">{{ id }}</button>
+          <button type="button" class="drawer__name" :disabled="busy" @click.stop="join(id)" :aria-label="'加入房间 ' + id">{{ id }}<small v-if="draftRooms.includes(id)"> · 草稿</small></button>
           <span class="drawer__count">{{ countOf(id) }}<span v-if="botCounts[id]"> · {{ botCounts[id] }} BOT</span></span>
           <button class="drawer__copy" :aria-label="'复制房间码 ' + id" :title="id" @click.stop="copyId(id)">
             {{ copiedId === id ? 'COPIED' : '⧉' }}
@@ -58,8 +59,8 @@
     <form class="drawer__foot" @submit.prevent="onSubmit">
       <span class="drawer__prompt">&gt;</span>
       <input v-model="idDraft" class="drawer__field" aria-label="房间码" placeholder="id" spellcheck="false" />
-      <button type="submit" class="drawer__go" aria-label="加入房间">⏎</button>
-      <button type="button" class="drawer__new" @click="$emit('create')">[+ NEW]</button>
+      <button type="submit" class="drawer__go" :disabled="busy" aria-label="加入房间">⏎</button>
+      <button type="button" class="drawer__new" :disabled="busy" @click="$emit('create')">[+ NEW]</button>
     </form>
   </aside>
 </template>
@@ -78,6 +79,9 @@ export default {
     rooms: { type: Array, default: () => [] }, // string[]：全部房间 id（含公共房）
     current: { type: String, default: '' },
     alerts: Boolean,
+    busy: Boolean,
+    draftRooms: { type: Array, default: () => [] },
+    roomCap: { type: Number, default: 100 },
     botCounts: { type: Object, default: () => ({}) },
     counts: { type: Object, default: () => ({}) }, // roomId → 在线数（缺 key 显示 --）
     notice: { type: String, default: '' }, // '' | 'NO SUCH ROOM' | ...
@@ -102,10 +106,11 @@ export default {
 
     function countOf(id) {
       const c = props.counts[id]
-      return c == null ? '--' : String(c)
+      return c == null ? '--' : String(c) + (c >= props.roomCap ? ' · 已满' : '')
     }
 
     function join(roomId) {
+      if (props.busy) return
       emit('join', roomId)
     }
 
@@ -115,7 +120,7 @@ export default {
 
     function onSubmit() {
       const id = idDraft.value.trim()
-      if (!id) return
+      if (!id || props.busy) return
       emit('join', id)
       idDraft.value = ''
     }
@@ -288,6 +293,7 @@ button.drawer__row, button.drawer__name {
 }
 button.drawer__name { border: 0; padding: 4px 0; }
 .drawer__privacy { color: #a1b3a8; line-height: 1.6; font-size: 12px; }
+.drawer button:disabled { opacity: .55; cursor: wait; }
 .drawer__row:hover {
   background: #0a0e0a;
   border-color: #1f2a1f;

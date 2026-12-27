@@ -439,7 +439,11 @@ export function createServer(opts = {}) {
             counts[id] = members ? members.size : 0
             if (botCounts.has(id)) bots[id] = botCounts.get(id)
           }
-          send(ws, { type: 'counts', counts, ...(Object.keys(bots).length ? { bots } : {}) })
+          send(ws, {
+            type: 'counts', counts,
+            ...(roomCap !== 100 ? { roomCap } : {}),
+            ...(Object.keys(bots).length ? { bots } : {}),
+          })
           break
         }
         default:
@@ -471,9 +475,9 @@ export function createServer(opts = {}) {
   const heartbeat = setInterval(() => sweepClients(wss.clients), HEARTBEAT_MS)
 
   return {
-    start(port = 0) {
+    start(port = 0, host) {
       return new Promise((resolve) => {
-        httpServer.listen(port, () => {
+        httpServer.listen(port, host, () => {
           ready = true
           resolve(httpServer.address().port)
         })

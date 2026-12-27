@@ -2,6 +2,8 @@
 import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { gzipSync } from 'node:zlib'
 
+const dist = new URL('../dist/', import.meta.url)
+const sizes = { 'index.html': (await readFile(new URL('index.html', dist))).length }
 for (const dir of ['js', 'css']) {
   const root = new URL(`../dist/${dir}/`, import.meta.url)
   const entries = await readdir(root).catch(error => {
@@ -11,6 +13,12 @@ for (const dir of ['js', 'css']) {
   for (const name of entries) {
     if (!/\.[a-f0-9]{8}\.(js|css)$/i.test(name)) continue
     const content = await readFile(new URL(name, root))
-    await writeFile(new URL(name + '.gz', root), gzipSync(content, { level: 9 }))
+    const gz = gzipSync(content, { level: 9 })
+    await writeFile(new URL(name + '.gz', root), gz)
+    sizes[dir + '/' + name] = content.length
+    sizes[dir + '/' + name + '.gz'] = gz.length
   }
 }
+
+// Include dynamically imported chunks that do not appear in index.html.
+await writeFile(new URL('build-assets.json', dist), JSON.stringify(sizes))

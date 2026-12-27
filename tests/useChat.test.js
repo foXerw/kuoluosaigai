@@ -233,6 +233,46 @@ describe('useChat', () => {
     })
   })
 
+  it('serializes room actions and recovers lost acknowledgements without replaying a create', async () => {
+    vi.useFakeTimers()
+    const c = mountChat().vm.c
+    c.connect('amber')
+    await vi.advanceTimersByTimeAsync(0)
+    const s = lastSocket()
+    s.emit({ type: 'joined', roomId: 'amber', online: 1, selfId: 1 })
+    c.create()
+    c.create()
+    c.join('nebula')
+    expect(framesOf(s)).toEqual([{ type: 'join', roomId: 'amber' }, { type: 'create' }])
+    s.emit({ type: 'created', roomId: 'abc123' })
+    expect(c.canSend.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(s.readyState).toBe(3)
+    expect(c.error.value).toContain('超时')
+    expect(c.send('private')).toBe(false)
+    await vi.advanceTimersByTimeAsync(1001)
+    const fresh = lastSocket()
+    expect(fresh).not.toBe(s)
+    expect(framesOf(fresh)).toEqual([{ type: 'join', roomId: 'amber' }])
+    s.emit({ type: 'joined', roomId: 'abc123', online: 1 })
+    expect(c.canSend.value).toBe(false)
+    fresh.emit({ type: 'joined', roomId: 'amber', online: 1, selfId: 2 })
+    await vi.advanceTimersByTimeAsync(12000)
+    expect(c.canSend.value).toBe(true)
+    expect(c.currentRoom.value).toBe('amber')
+    expect(c.rooms.value).toContain('abc123')
+    expect(lastSocket()).toBe(fresh)
+  })
+
+  it('refreshes every saved room using the server count batch size', async () => {
+    const c = mountChat().vm.c
+    const s = await openChat(c)
+    const ids = Array.from({ length: 107 }, (_, i) => 'room' + i)
+    c.refreshCounts(ids)
+    expect(framesOf(s).map(f => f.roomIds.length)).toEqual([50, 50, 7])
+    expect(framesOf(s).flatMap(f => f.roomIds)).toEqual(ids)
+  })
+
   describe('join / joined / room-scoped state', () => {
     it('rooms initializes to the four public room ids', () => {
       const w = mountChat()
@@ -534,7 +574,7 @@ describe('useChat', () => {
     it('create sends a create frame; created banks the id; joined selects the room', async () => {
       const w = mountChat()
       const c = w.vm.c
-      const s = await openChat(c, { room: 'setsubun' })
+      const s = await openChat(c)
       c.create()
       expect(framesOf(s)).toContainEqual({ type: 'create' })
       s.emit({ type: 'created', roomId: 'k7x2ab' })

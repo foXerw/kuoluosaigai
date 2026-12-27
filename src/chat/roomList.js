@@ -36,6 +36,7 @@ function readStored(storage) {
 function writeStored(storage, ids) {
   try {
     storage.setItem(STORAGE_KEY, JSON.stringify(ids))
+    fallback = null
   } catch (e) {
     // 写失败（隐私模式）→ 落模块级内存兜底，本会话仍可用
     fallback = ids.slice()
@@ -57,24 +58,31 @@ function normalize(ids) {
 
 // 当前有效列表 + 是否读写抛错（抛错则附带兜底列表）
 function current(storage) {
+  // A quota error can leave reads working but stale. Keep local changes
+  // authoritative until the next successful write.
+  if (fallback) return normalize(fallback)
   const { ok, ids } = readStored(storage)
   if (ok) return normalize(ids)
   if (!fallback) fallback = [...PUBLIC_ROOM_IDS]
   return normalize(fallback)
 }
 
-export function loadRooms(storage = localStorage) {
+function defaultStorage() {
+  try { return globalThis.localStorage } catch { return null }
+}
+
+export function loadRooms(storage = defaultStorage()) {
   return current(storage)
 }
 
-export function addRoom(roomId, storage = localStorage) {
+export function addRoom(roomId, storage = defaultStorage()) {
   const list = current(storage)
   const next = list.includes(roomId) ? list : [...list, roomId]
   writeStored(storage, next)
   return next
 }
 
-export function removeRoom(roomId, storage = localStorage) {
+export function removeRoom(roomId, storage = defaultStorage()) {
   if (PUBLIC_ROOM_IDS.includes(roomId)) {
     // 公共房不可删除：拒绝并原样返回当前列表
     return current(storage)

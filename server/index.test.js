@@ -397,6 +397,8 @@ describe('chat server', () => {
       await joinRoom(b, 'amber')
       const err = await joinRoom(c, 'amber')
       expect(err).toEqual({ type: 'join-error', roomId: 'amber', reason: 'full' })
+      send(c, { type: 'counts', roomIds: ['amber'] })
+      expect(await nextFrame(c.received)).toEqual({ type: 'counts', roomCap: 2, counts: { amber: 2 } })
       a.ws.close()
       b.ws.close()
       c.ws.close()

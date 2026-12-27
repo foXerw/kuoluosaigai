@@ -96,3 +96,16 @@ describe('roomList', () => {
     expect(loadRooms(s)).toEqual(PUBLIC_ROOM_IDS)
   })
 })
+
+it('retains session changes across quota failures and retries persistence on the next edit', () => {
+  __resetFallbackForTest()
+  const s = fakeStorage()
+  const save = s.setItem
+  s.setItem = () => { throw new Error('Quota exceeded') }
+  addRoom('abc123', s)
+  addRoom('def456', s)
+  expect(loadRooms(s)).toEqual([...PUBLIC_ROOM_IDS, 'abc123', 'def456'])
+  s.setItem = save
+  removeRoom('def456', s)
+  expect(storedIds(s)).toEqual([...PUBLIC_ROOM_IDS, 'abc123'])
+})

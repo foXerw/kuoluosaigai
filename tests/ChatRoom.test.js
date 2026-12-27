@@ -133,6 +133,49 @@ describe('ChatRoom', () => {
     expect(w.find('.chat__alone').exists()).toBe(false)
   })
 
+  it('honors custom room caps and explains a race for the last place outside the drawer', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    s.emit({ type: 'joined', roomId: 'amber', online: 1 })
+    s.emit({ type: 'counts', counts: { magenta: 2, nebula: 1 }, roomCap: 2 })
+    await w.vm.$nextTick()
+    expect(w.get('.chat__alone button').text()).toContain('NEBULA')
+    await w.get('.chat__alone button').trigger('click')
+    s.emit({ type: 'join-error', roomId: 'nebula', reason: 'full' })
+    await w.vm.$nextTick()
+    expect(w.get('[role=alert]').text()).toContain('仍在 AMBER')
+    expect(w.get('.chat__alone').text()).not.toContain('NEBULA')
+    expect(w.get('.chat__field').element.disabled).toBe(false)
+    await w.get('.chat__btn--rooms').trigger('click')
+    expect(w.get('.drawer__body').text()).toContain('2 · 已满')
+  })
+
+  it('protects open drafts on navigation and marks the original room without revealing text', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    const canLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    s.emit({ type: 'joined', roomId: 'amber', online: 1 })
+    await w.vm.$nextTick()
+    expect(canLeave()).toBe(true)
+    await w.get('.chat__field').setValue('only in amber')
+    expect(canLeave()).toBe(false)
+    s.emit({ type: 'joined', roomId: 'nebula', online: 1 })
+    await w.get('.chat__btn--rooms').trigger('click')
+    expect(w.get('.drawer').text()).toContain('AMBER · 草稿')
+    expect(w.get('.drawer').text()).not.toContain('only in amber')
+    expect(w.get('.chat__field').element.value).toBe('')
+    s.emit({ type: 'joined', roomId: 'amber', online: 1 })
+    await w.vm.$nextTick()
+    expect(w.get('.chat__field').element.value).toBe('only in amber')
+    await w.get('.chat__field').setValue('')
+    expect(canLeave()).toBe(true)
+    await w.get('.chat__field').setValue('another')
+    w.unmount()
+    expect(canLeave()).toBe(true)
+  })
+
   it('requires a new room acknowledgement after reconnect; full rooms do not consume drafts', async () => {
     const w = mountRoom()
     await flush()
@@ -503,11 +546,20 @@ describe('ChatRoom', () => {
       const s = MockSocket.instances[0]
       await w.find('.chat__btn--rooms').trigger('click')
       const drawer = w.findComponent(RoomDrawer)
+      expect(drawer.props('busy')).toBe(true)
+      s.emit({ type: 'joined', roomId: 'setsubun', online: 2, selfId: 1 })
+      await w.vm.$nextTick()
+      expect(drawer.props('busy')).toBe(false)
       drawer.vm.$emit('join', 'abc123')
+      drawer.vm.$emit('create')
+      expect(framesOf(s).at(-1)).toEqual({ type: 'join', roomId: 'abc123' })
+      s.emit({ type: 'joined', roomId: 'abc123', online: 1, selfId: 1 })
       drawer.vm.$emit('create')
       expect(framesOf(s)).toEqual([
         { type: 'join', roomId: 'setsubun' },
         { type: 'counts', roomIds: PUBLIC }, // 在线打开抽屉 → refreshCounts
+        { type: 'history-req' },
+        { type: 'counts', roomIds: PUBLIC },
         { type: 'join', roomId: 'abc123' },
         { type: 'create' },
       ])

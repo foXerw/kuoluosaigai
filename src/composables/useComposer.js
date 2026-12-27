@@ -9,7 +9,7 @@ function requestId() {
 // One in-flight message per room. Keep the editor free while waiting. Retain
 // rejected messages separately if the user has already written another draft.
 export function useComposer(chat) {
-  const rooms = new Map()
+  const rooms = reactive(new Map())
   const inflight = new Map()
   const editor = shallowRef()
   watch(chat.currentRoom, id => {
@@ -81,8 +81,19 @@ export function useComposer(chat) {
   }
   watch(chat.status, status => { if (status !== 'open') interrupt() }, { flush: 'sync' })
   onBeforeUnmount(interrupt)
-  function hasUnsent() {
-    return [...rooms.values()].some(state => state.draft.trim() || state.sending || state.recovery.length)
+  // Keep only IDs in the drawer. Drafts and retry metadata stay in memory.
+  const draftRooms = computed(() => [...rooms]
+    .filter(([, state]) => state.draft.trim() || state.sending || state.recovery.length)
+    .map(([id]) => id))
+  const hasUnsent = () => draftRooms.value.length > 0
+  function beforeUnload(event) {
+    event.preventDefault()
+    event.returnValue = true
   }
-  return { hasUnsent, draft, editor, length, limit: LIMIT, onSubmit, settle, recover }
+  watch(hasUnsent, pending => {
+    if (pending) window.addEventListener('beforeunload', beforeUnload)
+    else window.removeEventListener('beforeunload', beforeUnload)
+  }, { flush: 'sync' })
+  onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
+  return { hasUnsent, draftRooms, draft, editor, length, limit: LIMIT, onSubmit, settle, recover }
 }

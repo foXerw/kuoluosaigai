@@ -14,7 +14,7 @@ describe('static serving', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kuo-dist-'))
     fs.writeFileSync(
       path.join(dir, 'index.html'),
-      '<!doctype html><title>KUO</title><!-- MARK-XYZ -->',
+      '<!doctype html><title>KUO</title><!-- MARK-XYZ --><script type="module" src="/app.aabbccdd.js"></script><link rel="stylesheet" href="/app.12345678.css">',
     )
     fs.writeFileSync(path.join(dir, 'logo.svg'), '<svg></svg>')
     fs.writeFileSync(path.join(dir, 'app.aabbccdd.js'), 'const app = true')
@@ -61,6 +61,37 @@ describe('static serving', () => {
       expect((await get('/readyz')).status).toBe(503)
     } finally {
       fs.renameSync(index + '.offline', index)
+    }
+  })
+
+  it('fails readiness on missing entry assets, even if a compressed copy exists', async () => {
+    for (const name of ['app.aabbccdd.js', 'app.12345678.css']) {
+      const file = path.join(dir, name)
+      fs.renameSync(file, file + '.offline')
+      try {
+        expect((await get('/readyz')).status).toBe(503)
+      } finally {
+        fs.renameSync(file + '.offline', file)
+      }
+      expect((await get('/readyz')).status).toBe(204)
+    }
+  })
+
+  it('checks lazy chunks and compressed sizes from the build inventory', async () => {
+    const file = path.join(dir, 'build-assets.json')
+    try {
+      const sizes = { 'app.aabbccdd.js.gz': fs.statSync(path.join(dir, 'app.aabbccdd.js.gz')).size }
+      fs.writeFileSync(file, JSON.stringify(sizes))
+      expect((await get('/readyz')).status).toBe(204)
+      fs.writeFileSync(file, JSON.stringify({ ...sizes, 'lazy.11223344.js': 100 }))
+      expect((await get('/readyz')).status).toBe(503)
+      sizes['app.aabbccdd.js.gz'] += 1
+      fs.writeFileSync(file, JSON.stringify(sizes))
+      expect((await get('/readyz')).status).toBe(503)
+      fs.writeFileSync(file, '{')
+      expect((await get('/readyz')).status).toBe(503)
+    } finally {
+      fs.unlinkSync(file)
     }
   })
 

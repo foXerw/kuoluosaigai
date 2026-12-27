@@ -198,15 +198,17 @@ describe('App', () => {
     wrapper.vm.botStore.dispose()
   })
 
-  it('beforeunload → store.dispose 被调（B12）；unmount 后监听器移除，再触发不重复 dispose', () => {
+  it('disposes bots on page exit, not when a draft warning cancels navigation', () => {
     const wrapper = mount(App, { global: { stubs } })
     const disposeSpy = vi.spyOn(wrapper.vm.botStore, 'dispose')
     window.dispatchEvent(new Event('beforeunload'))
+    expect(disposeSpy).not.toHaveBeenCalled()
+    window.dispatchEvent(new Event('pagehide'))
     expect(disposeSpy).toHaveBeenCalledTimes(1)
 
     wrapper.unmount()
     disposeSpy.mockClear()
-    window.dispatchEvent(new Event('beforeunload'))
+    window.dispatchEvent(new Event('pagehide'))
     expect(disposeSpy).not.toHaveBeenCalled()
   })
 })
