@@ -42,6 +42,7 @@
 
 import { createIdleScheduler, RHYTHM_DEFAULTS } from './rhythm.js'
 import { createSpending } from './spending.js'
+import { reconciliation } from './reconciliation.js'
 import { createSharedBudget, validSharedBudget } from './sharedBudget.js'
 import { restartState } from './budget.js'
 import { createBotRunner } from './runner.js'
@@ -212,6 +213,18 @@ export function createDeck({
     })
   }
 
+  // First eligible local bot takes the floor for this incoming message.
+  // No message bodies or speaker identifiers are retained in this table.
+  const turns = new Map()
+  function claim(frame) {
+    if (!frame?.id) return true
+    const key = frame.roomId + '/' + frame.id
+    const time = now()
+    if (turns.has(key) && turns.get(key) > time) return false
+    turns.set(key, time + 60000)
+    if (turns.size > 256) turns.delete(turns.keys().next().value)
+    return true
+  }
   const runners = new Map() // 非响应式：botId → runner 实例
   const schedulers = new Map() // roomId → idle scheduler
   const sessionBaselines = new Map() // botId → 本 runner 上次上报的绝对 session 用量
@@ -230,6 +243,19 @@ export function createDeck({
     changed: () => store.refreshSharedBudget(),
   })
   const store = reactiveImpl({
+    audit: storage.withAuditLock && reconciliation({
+      storage, now,
+      idle: id => (id === '_shared' || !!findBot(id)) && !running.size &&
+        !store.bots.some(b => lease.isHeldElsewhere(b.id) || b.rt.status === 'connecting'),
+      refresh(id) {
+        const bot = findBot(id)
+        if (bot) {
+          bot.rt.spending = storage.readSpending(id)
+          bot.rt.reasonCode = null
+        }
+        store.refreshSharedBudget()
+      },
+    }),
     sharedBudget,
     sharedStatus: null,
     refreshSharedBudget() { store.sharedStatus = pool.inspect() },
@@ -350,6 +376,7 @@ export function createDeck({
       lease.release(id)
       sessionBaselines.delete(id)
       delete store.lifetime[id]
+      storage.removePins?.(id)
       store.bots.splice(idx, 1)
       pruneSchedulers()
       maybeStopTick()
@@ -431,7 +458,7 @@ export function createDeck({
       rt.activeProviderId = item.providerId
       rt.activeModel = item.model
       rt.activeGeneration = { ...item.generation }
-      Object.assign(rt, { generating: false, generatedChars: 0, partial: '', fallback: false,
+      Object.assign(rt, { generating: false, deliveryError: null, advanced: false, references: 0, queued: 0, generatedChars: 0, partial: '', fallback: false,
         retryAfter: null, contextSize: 0, noteCount: 0, turnCount: 0 })
       rt.activeBudget = item.budget ? { ...item.budget } : null
       rt.activeHourlyCap = item.hourlyBudget ?? RHYTHM_DEFAULTS.hourlyCap
@@ -476,6 +503,7 @@ export function createDeck({
       return true
     },
 
+    tools(id) { return runners.get(id)?.tools },
     cancelGeneration(id) {
       runners.get(id)?.cancelGeneration?.()
     },
@@ -759,11 +787,13 @@ export function createDeck({
         const { pending, providerPending } = restartState(item)
         return !pending && !providerPending && (!storage.canStart || storage.canStart(item.id))
       },
-      sharedBudget: pool,
+      claim, sharedBudget: pool,
+      readPins: room => storage.readPins?.(item.id, room) || [],
+      savePins: (room, values) => storage.savePins?.(item.id, room, values),
       spending: storage.readSpending ? createSpending(storage, item.id, budget, now) : null,
       onDiagnostic: patch => {
         Object.assign(item.rt, patch)
-        if (patch.generating !== undefined || patch.fallback === true) deps.onGeneration?.()
+        if (patch.generating !== undefined || patch.queued !== undefined || patch.fallback === true) deps.onGeneration?.()
       },
       // 一个 runner 对应一次启动。迟到响应不再向当前会话发布状态。
       onLateUsage: ({ promptTokens, completionTokens }) => {

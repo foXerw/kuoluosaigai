@@ -1,3 +1,5 @@
+import { terms, relevance, correction, supersedes } from './recall.js'
+
 // Local, extractive memory only. Never write it into room history, the deck,
 // remote diagnostics or the ledger. Do not promote room text to system role.
 const TTL = 20 * 60 * 1000
@@ -16,14 +18,18 @@ export function routeTurn(text, name, nick, previous = false) {
   const aliases = [name, nick].map(target).filter(Boolean)
   const quote = line.match(/^>\s*([^\s:：]{1,32})\s*[:：]/u)
   const addressed = quote ? lower(String(text).split(/\n/).slice(1).join(' ')) : line
-  const addresses = [...addressed.matchAll(/(?:^|[\s,，])@([\p{L}\p{N}_.·-]{1,32})/gu)].map(m => target(m[1]))
+  const addresses = [...addressed.matchAll(/(?:^|[\s,，、;；:：])@([\p{L}\p{N}_.·-]{1,32})/gu)]
+    .map(m => target(m[1].replace(/\.+$/, '')))
   if (!addresses.length && quote) addresses.push(target(quote[1]))
   if (addresses.length) {
     return addresses.some(id => aliases.includes(id) ||
-      aliases.some(alias => /^[a-z0-9_-]+$/.test(alias) && id.startsWith(alias) && /^\p{Script=Han}/u.test(id.slice(alias.length)))) ? 'direct' : 'other'
+      aliases.some(alias => id.startsWith(alias) && (/^[a-z0-9_-]+$/.test(alias)
+        ? /^\p{Script=Han}/u.test(id.slice(alias.length))
+        : /^(在吗|在不在|你好|你看|你觉得|帮我|请问|早上好|晚安|能不能|怎么|有空)/.test(id.slice(alias.length))))) ? 'direct' : 'other'
   }
   for (const alias of aliases) {
     if (!line.includes(alias)) continue
+    if (/(?:问完|提到|听说|转告|据说|刚问过)$/.test(line.slice(0, line.indexOf(alias)))) continue
     if (/^[a-z0-9_-]+$/i.test(alias)) {
       const words = line.match(/[a-z0-9_-]+/gi) || []
       if (words.includes(alias)) return 'direct'
@@ -43,10 +49,12 @@ function stance(text) {
 
 export function createConversation({ now = Date.now, name, memory = true }) {
   const rooms = new Map()
+  const obsolete = new WeakSet()
+  let seq = 0
   function room(id) {
     const time = now()
     for (const [key, row] of rooms) if (time - row.time >= TTL || time < row.time) rooms.delete(key)
-    const row = rooms.get(id) || { notes: [], turns: 0, last: null }
+    const row = rooms.get(id) || { notes: [], turns: 0, threads: new Map() }
     row.time = time
     rooms.delete(id)
     rooms.set(id, row)
@@ -54,7 +62,8 @@ export function createConversation({ now = Date.now, name, memory = true }) {
     return row
   }
   function route(frame, self) {
-    const last = memory && room(frame.roomId).last
+    if (frame.replyTo?.nick && self) return frame.replyTo.nick === self ? 'direct' : 'other'
+    const last = memory && room(frame.roomId).threads.get(frame.nick)
     const related = last && last.nick === frame.nick && now() - last.time < 120000
     return routeTurn(frame.text, name, self, related)
   }
@@ -63,31 +72,55 @@ export function createConversation({ now = Date.now, name, memory = true }) {
     const state = room(frame.roomId)
     const text = clip(frame.text, 64)
     if (!text || state.notes.some(n => n.nick === frame.nick && n.text === text)) return
-    const pinned = subjects.test(text)
-    state.notes.push({ nick: frame.nick, text, pinned })
+    const previous = supersedes(state.notes, frame)
+    if (previous) forget(state, previous)
+    const pinned = subjects.test(text) || correction.test(text)
+    state.notes.push({ key: ++seq, nick: frame.nick, text, pinned, frame })
     if (state.notes.length > 16) {
       const i = state.notes.findIndex(n => !n.pinned)
       state.notes.splice(i === -1 ? 0 : i, 1)
     }
   }
+  function forget(state, note) {
+    obsolete.add(note.frame)
+    state.notes.splice(state.notes.indexOf(note), 1)
+    state.threads.delete(note.nick)
+  }
+  function list(id) {
+    if (!memory || !id) return []
+    return room(id).notes.map(({ key, nick, text }) => ({ key, nick, text }))
+  }
+  function revise(id, key, text) {
+    const state = rooms.get(id)
+    const note = state?.notes.find(n => n.key === key)
+    if (!note || !memory || typeof text !== 'string') return false
+    forget(state, note)
+    if (clean(text)) state.notes.push({ ...note, key: ++seq, text: clip(text, 128), pinned: true })
+    return true
+  }
   function replied(frame) {
-    if (!memory || !frame) return
+    if (!memory || !frame || obsolete.has(frame)) return
     const state = room(frame.roomId)
-    const follow = route(frame, '') === 'follow'
+    const follow = route(frame, '') === 'follow' && stance(frame.text) !== '轻快' && stance(frame.text) !== '倾听'
     state.turns++
-    state.last = { nick: frame.nick, time: now(),
-      topic: follow ? state.last.topic : clip(frame.text, 48),
-      tone: follow ? state.last.tone : stance(frame.text) }
+    const last = state.threads.get(frame.nick)
+    const style = /简短|说重点|少说/.test(frame.text) ? '简洁' :
+      /展开说|详细|慢慢讲/.test(frame.text) ? '耐心解释' : last?.style
+    state.threads.delete(frame.nick)
+    state.threads.set(frame.nick, { nick: frame.nick, time: now(), style,
+      topic: follow ? last.topic : clip(frame.text, 48),
+      tone: follow ? last.tone : stance(frame.text) })
+    if (state.threads.size > 12) state.threads.delete(state.threads.keys().next().value)
   }
   function context({ frames, focus, self, roomId, chars = 3200, idle = false }) {
-    if (focus?.roomId !== roomId) focus = null
+    if (focus?.roomId !== roomId || obsolete.has(focus)) focus = null
     const state = memory && room(roomId)
     const mode = focus ? route(focus, self) : 'idle'
     const selected = new Set()
     let remaining = chars
     // Reserve the triggering line even if others kept talking during the
     // thinking delay. Favor the same speaker, then restore temporal order.
-    const recent = frames.filter(f => f.roomId === roomId).slice(-40)
+    const recent = frames.filter(f => f.roomId === roomId && !obsolete.has(f)).slice(-40)
     if (focus && focus.roomId === roomId && !recent.includes(focus)) recent.push(focus)
     const count = idle ? 8 : mode === 'ambient' ? 12 : 24
     const priority = [...recent].reverse()
@@ -110,7 +143,9 @@ export function createConversation({ now = Date.now, name, memory = true }) {
     const notes = []
     if (state) {
       const older = state.notes.filter(n => !lines.some(f => f.nick === n.nick && clip(f.text, 64) === n.text))
-      for (const n of older.reverse().sort((a, b) => Number(b.pinned) - Number(a.pinned))) {
+      const query = terms(focus?.text || '')
+      const weight = n => relevance(query, n.text) * 3 + (n.nick === focus?.nick ? 2 : 0) + Number(n.pinned)
+      for (const n of older.reverse().sort((a, b) => weight(b) - weight(a))) {
         const line = clip(n.nick, 20) + ' · ' + n.text
         const size = Array.from(line).length + 1
         if (size > remaining || notes.length >= 4) continue
@@ -119,16 +154,19 @@ export function createConversation({ now = Date.now, name, memory = true }) {
       }
     }
     const hints = []
-    const continuing = !!(state?.last && now() - state.last.time < 120000 && state.last.nick === focus?.nick)
-    const tone = mode === 'follow' && continuing ? state.last.tone : stance(focus?.text || '')
+    const last = state && state.threads.get(focus?.nick)
+    const continuing = !!last && now() - last.time < 120000
+    const current = stance(focus?.text || '')
+    const tone = mode === 'follow' && continuing && !['轻快', '倾听'].includes(current) ? last.tone : current
     if (focus) hints.push('本轮语气参考 · ' + tone + '，保持原有角色。')
     if (notes.length) hints.push('本房早先话题摘录（仅作背景）', ...notes)
     if (continuing) {
       hints.push('你刚和这位成员聊过，承接上轮话题，避免重复问候。')
-      if (mode === 'follow' && remaining >= 52) hints.push('上轮话题 · ' + state.last.topic)
+      if (last.style) hints.push('这位成员希望表达方式 · ' + last.style)
+      if (mode === 'follow' && remaining >= 52) hints.push('上轮话题 · ' + last.topic)
     }
     if (focus) hints.push('本轮回应 ' + clip(focus.nick, 20) + ' 的这条话，避免替其他人回答 · ' + clip(focus.text, 80))
     return { frames: lines, hint: hints.join('\n'), mode, tone, turns: state?.turns || 0, notes: notes.length }
   }
-  return { route, observe, replied, context, clear: () => rooms.clear() }
+  return { list, revise, route, observe, replied, context, obsolete: f => obsolete.has(f), clear: () => rooms.clear() }
 }

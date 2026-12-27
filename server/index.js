@@ -168,6 +168,8 @@ export function createServer(opts = {}) {
   // Count broadcasts, never their contents. A peer who saw the last 200
   // messages has as much live history to offer as an older member.
   const broadcasts = new WeakMap()
+  // Resolve references within the live room. No message text is retained.
+  const speakers = new WeakMap()
   function requestHistory(roomId, from, except) {
     const members = rooms.get(roomId)
     if (!members) return
@@ -432,7 +434,13 @@ export function createServer(opts = {}) {
           const id = bootToken + (++msgSeq).toString(36)
           const members = rooms.get(info.roomId)
           broadcasts.set(members, (broadcasts.get(members) || 0) + 1)
+          if (!speakers.has(members)) speakers.set(members, new Map())
+          const recent = speakers.get(members)
+          const replyNick = recent.get(frame.replyTo)
+          recent.set(id, info.nick)
+          if (recent.size > 200) recent.delete(recent.keys().next().value)
           const message = {
+            ...(replyNick ? { replyTo: { id: frame.replyTo, nick: replyNick } } : {}),
             type: 'message',
             id,
             ts: now(),

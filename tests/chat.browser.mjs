@@ -344,6 +344,14 @@ test('streaming bot holds the shared lock, previews privately and cancels withou
   assert.equal(calls, 1)
   assert.equal(await peer.locator('.chat__body').count(), 1)
   assert.equal(await panel.evaluate(() => JSON.stringify(localStorage).includes('仅供预览')), false)
+  await panel.locator('.bot-card__stop').click()
+  await panel.getByText('核对未结算请求').click()
+  await panel.getByLabel('已查证的账单结果').selectOption('unbilled')
+  await panel.getByText('预览变更').click()
+  await panel.getByText('确认账单无误，备份并结算').click()
+  await panel.getByText(/已备份并结算/).waitFor()
+  assert.equal(await panel.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('kuoluosaigai:usage-backup:v1:_shared:')).length), 1)
+  assert.equal(await panel.evaluate(() => JSON.parse(localStorage.getItem('kuoluosaigai:usage:v1:_shared')).pending), undefined)
   assert.deepEqual(errors, [])
 })
 
@@ -529,5 +537,79 @@ test('a lost receipt and a manual resend across a drain do not duplicate a messa
   await a.waitForFunction(() => window.dropped === 2 && !document.querySelector('.chat__delivery') &&
     !document.querySelector('.chat__field').value)
   assert.equal(await b.locator('.chat__body').filter({ hasText: '回显和回执都丢失' }).count(), 1)
+  assert.deepEqual(errors, [])
+})
+
+test('operator controls keep saved room facts local and send only selected sources and media to the model', { timeout: 65000 }, async t => {
+  const { browser, errors, origin, enter } = await isolatedChat(t, 3)
+  const panel = await browser.newPage({ viewport: { width: 390, height: 840 }, reducedMotion: 'reduce' })
+  panel.setDefaultTimeout(16000)
+  panel.on('pageerror', e => errors.push(e.message))
+  const peer = await enter(390)
+  await peer.locator('.chat__field:enabled').waitFor()
+  const calls = []
+  await panel.route(origin + '/v1/chat/completions', async route => {
+    calls.push(route.request().postDataJSON())
+    await route.fulfill({ json: { choices: [{ message: { content: '九点去西湖' } }],
+      usage: { prompt_tokens: 20, completion_tokens: 5 } } })
+  })
+  await panel.route('https://zh.wikipedia.org/**', async route => {
+    await route.fulfill({ headers: { 'Access-Control-Allow-Origin': origin },
+      json: { query: { search: [{ pageid: 123, title: '杭州', snippet: '景点资料' }] } } })
+  })
+  await panel.goto(origin)
+  await panel.evaluate(baseUrl => localStorage.setItem('kuoluosaigai:bots:v1', JSON.stringify({
+    version: 1, providers: [{ id: 'p', name: 'local', apiKey: 'fake', baseUrl }],
+    bots: [{ id: 'nova', name: 'Nova', persona: 'helper', model: 'mock', chattiness: 100,
+      roomId: 'nebula', providerId: 'p', generation: { advancedModel: 'vision', knowledge: '西湖集合在东门' } }],
+  })), origin + '/v1')
+  async function open() {
+    await panel.reload()
+    await panel.locator('.boot__hint').click()
+    await panel.locator('.shell__botdeck').click()
+    await panel.locator('.bot-card__start').click()
+    await panel.locator('.studio').waitFor()
+  }
+  await open()
+  await panel.getByText(/本房记忆 ·/).click()
+  await panel.getByLabel('手动保存的本房资料').fill('在长椅集合')
+  await panel.getByText('确认保存到本机').click()
+  await panel.getByText('在长椅集合', { exact: true }).waitFor()
+  await panel.locator('.bot-card__stop').click()
+  await open()
+  await panel.getByText(/本房记忆 ·/).click()
+  await panel.getByText('在长椅集合', { exact: true }).waitFor()
+  await peer.locator('.chat__field').fill('@Nova 西湖几点见？')
+  await peer.locator('.chat__field').press('Enter')
+  await peer.locator('.chat__body').filter({ hasText: '九点去西湖' }).waitFor({ timeout: 20000 })
+  assert.equal(calls[0].model, 'mock')
+  assert.ok(JSON.stringify(calls[0]).includes('在长椅集合'))
+  assert.ok(JSON.stringify(calls[0]).includes('西湖集合在东门'))
+  await peer.locator('.chat__target').waitFor()
+  await panel.getByText('评价最近一次已送达的回复').click()
+  await panel.getByText('有用', { exact: true }).click()
+  await panel.getByText(/已标记有用/).waitFor()
+  await panel.getByText('删除资料').click()
+  await panel.getByText('在长椅集合', { exact: true }).waitFor({ state: 'hidden' })
+  await panel.locator('.bot-card__stop').click()
+  await panel.locator('.bot-card__start').click()
+  await panel.getByText('资料检索与图片、语音提问').click()
+  await panel.getByLabel('检索词').fill('杭州')
+  await panel.getByText('联网检索').click()
+  await panel.getByLabel(/杭州 · 景点资料/).check()
+  await panel.getByLabel('给机器人的问题').fill('介绍这张图')
+  await panel.locator('.studio input[type=file]').setInputFiles({
+    name: 'mock.png', mimeType: 'image/png', buffer: Buffer.from('synthetic-media'),
+  })
+  await panel.getByText(/调用模型并发布到/).click()
+  await peer.locator('.chat__body').filter({ hasText: 'curid=123' }).waitFor()
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].model, 'vision')
+  const parts = calls[1].messages.at(-1).content
+  assert.ok(parts[0].text.includes('景点资料'))
+  assert.ok(parts[1].image_url.url.startsWith('data:image/png;base64,'))
+  assert.ok(!JSON.stringify(calls[1]).includes('在长椅集合'))
+  assert.equal(await panel.evaluate(() => JSON.stringify(localStorage).includes('data:image')), false)
+  assert.equal(await peer.locator('.chat__body').filter({ hasText: 'data:image' }).count(), 0)
   assert.deepEqual(errors, [])
 })

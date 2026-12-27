@@ -100,6 +100,7 @@ export function createHourAccountor({ now = Date.now, cap } = {}) {
       n += 1
     },
     /** 本小时已入账条数（先滚动，读数恒新鲜；有副作用 = settle，与 rhythm.status 同例）。 */
+    remaining() { settle(); return Math.max(0, cap - n) },
     count() {
       settle()
       return n
@@ -152,6 +153,10 @@ export function createGate({
      * @param {boolean} [mentions] 点名：越过静默窗（Q9「被 @ 仍可回」），
      *   但越不过 hourAccountor 的全局闸（Task 3 合流顺序，已接实闸）。
      */
+    remaining: () => hourAccountor?.remaining?.() ?? Infinity,
+    canDeliver(mentions = false) {
+      return this.allowSpeak(mentions)
+    },
     allowSpeak(mentions = false) {
       if (!mentions && quietNow()) return false
       if (hourAccountor && !hourAccountor.canSend()) return false

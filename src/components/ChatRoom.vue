@@ -29,7 +29,8 @@
           <template v-if="m.type === 'message'">
             <span v-if="m.badge" class="chat__badge">{{ m.badge }}</span>
             <button type="button" class="chat__nick" :aria-label="'回复 ' + m.nick"
-              title="点击昵称回复" @mousedown.prevent @click="address(m.nick)">{{ m.nick }}</button>
+              title="点击昵称回复" @mousedown.prevent @click="address(m.nick, m.id)">{{ m.nick }}</button>
+            <span v-if="m.replyTo?.nick" class="chat__target"> ↪ {{ m.replyTo.nick }}</span>
             <span class="chat__body"> &gt; {{ m.text }}</span>
           </template>
           <span v-else class="chat__sys">{{ sysText(m) }}</span>
@@ -188,11 +189,12 @@ export default {
     })
     const composer = useComposer(chat)
     const fieldEl = ref(null)
-    function address(nick) {
+    function address(nick, id) {
       if (!chat.canSend.value || composing.value || !/^ANON-[A-Z0-9]{4}$/.test(nick)) return
       // Keep the draft. A different target replaces only the leading mention.
       const body = composer.draft.value.replace(/^@ANON-[A-Z0-9]{4}\s+/, '')
       composer.draft.value = '@' + nick + ' ' + body
+      composer.editor.value.reply = { id, nick }
       nextTick(() => fieldEl.value?.focus())
     }
     const topic = computed(() => channelByRoomId(chat.currentRoom.value)?.hint)

@@ -56,11 +56,16 @@
       <span v-if="bot.rt.consecutiveFailures"> · 连续失败 {{ bot.rt.consecutiveFailures }} 次</span>
       <span v-if="utc(bot.rt.lastSuccessAt)"> · 最近成功 {{ utc(bot.rt.lastSuccessAt) }} UTC</span>
     </p>
+    <p v-if="bot.rt.deliveryError" role="status">回复超过可完整发送的长度，本轮未发出。请缩小问题范围。</p>
+    <p v-if="bot.rt.references || bot.rt.advanced" class="bot-card__hint">
+      {{ bot.rt.advanced ? '已选进阶模型' : '已选主模型' }} · 命中知识库 {{ bot.rt.references || 0 }} 条
+    </p>
     <p v-if="bot.rt.contextSize" class="bot-card__hint">
       <span v-if="showWatch && bot.rt.tone">{{ bot.rt.tone }} · </span>本轮上下文 {{ bot.rt.contextSize }} 条 · 话题摘录 {{ bot.rt.noteCount }} 条 · 此前互动 {{ bot.rt.turnCount }} 轮
       <span v-if="bot.rt.fallback"> · 已切换备用模型</span>
     </p>
     <p v-if="bot.rt.retryAfter > clock" class="bot-card__hint">模型连续失败，{{ utc(bot.rt.retryAfter) }} UTC 后再试。</p>
+    <p v-if="bot.rt.queued" role="status">待回复 {{ bot.rt.queued }} 条 · 取消生成也会清除队列</p>
     <div v-if="bot.rt.generating" class="bot-card__progress">
       <span role="status">正在生成{{ bot.rt.generatedChars ? ' · ' + bot.rt.generatedChars + ' 字' : '' }}</span>
       <p v-if="showWatch && bot.rt.partial">{{ bot.rt.partial }}</p>
@@ -76,7 +81,7 @@
     </div>
     <footer class="bot-card__ops">
       <button class="bot-card__start" :disabled="startDisabled || bot.rt.unbudgeted === 'blocked'" @click="bot.rt.unbudgeted ? confirmCost = true : $emit('start')">▶ 启动</button>
-      <button v-if="bot.rt.generating" class="bot-card__cancel" @click="$emit('cancel-generation')">取消生成</button>
+      <button v-if="bot.rt.generating || bot.rt.queued" class="bot-card__cancel" @click="$emit('cancel-generation')">取消生成</button>
       <button v-if="!showWatch && running" @click="$emit('clear-buffer')">清空记忆</button>
       <button class="bot-card__stop" :disabled="stopDisabled" @click="$emit('stop')">■ 停止</button>
       <button v-if="showWatch" class="bot-card__expand" @click="expanded = !expanded">
@@ -95,6 +100,8 @@
       <button type="button" class="bot-card__confirm-remove" @click="confirmRemove">确认删除</button>
     </div>
 
+    <BotStudio v-if="showWatch && bot.rt.status === 'open' && getTools?.(bot.id)" :key="bot.rt.roomId"
+      :tools="getTools(bot.id)" :rev="bot.rt.rev" :busy="bot.rt.generating" />
     <div v-if="expanded && showWatch" class="bot-card__watch">
       <div class="bot-card__frames">
         <p v-for="(f, i) in frames" :key="i" class="bot-card__frame">
@@ -143,7 +150,7 @@
       <div v-if="showWatch" class="bot-card__ops">
         <button type="button" class="bot-card__generation" :aria-expanded="generationOpen" @click="generationOpen = !generationOpen">对话与模型设置</button>
       </div>
-      <fieldset v-if="showWatch && generationOpen">
+      <fieldset v-if="showWatch && generationOpen" class="generation-settings">
         <label>模型接口
           <select v-model="generation.protocol">
             <option value="chat">Chat · max_tokens</option>
@@ -153,6 +160,11 @@
         </label>
         <label>上下文字符预算 <input v-model.number="generation.contextChars" type="number" min="512" max="16000"></label>
         <label>输出 token 上限 <input v-model.number="generation.maxTokens" type="number" min="16" max="8192"></label>
+        <label>进阶模型 <input v-model.trim="generation.advancedModel" maxlength="128" placeholder="复杂问题、图片、音频和检索，可留空"></label>
+        <label>知识库（每行一条，最多 12000 字）
+          <textarea v-model="generation.knowledge" rows="3" maxlength="12000" placeholder="例如 周六活动集合地点在西湖东门"></textarea>
+        </label>
+        <small>此机器人所在的所有房间都可匹配这些资料，命中内容会发给模型，配置导出也包含知识库。请勿填写秘密。主模型、进阶模型和备用模型共用接口、密钥与单价，请按最高费率设置。</small>
         <label>备用模型 <input v-model.trim="generation.fallbackModel" maxlength="128" placeholder="同一服务商，可留空"></label>
         <label><input type="checkbox" v-model="generation.stream"> 流式预览</label>
         <label><input type="checkbox" v-model="generation.memory"> 房间独立记忆</label>
@@ -169,6 +181,7 @@
 // store 调用归 BotDeck（props 只有 {bot, providers}，不摸 store）。
 // 观战窗数据 = bot.bufferFrames()（store.getBuffer 的委托糖），rt.rev 是刷新信号；
 // B9：error 文案按 runner 契约永不含 key，卡片也只渲染 provider 的 name，不碰 apiKey。
+import BotStudio from './BotStudio.vue'
 import { generationDefaults, validGeneration, sameGeneration, RHYTHM_DEFAULTS, estimatedCost, validBudget, restartState, periodAmounts, nearLimit, reasonText } from 'kuoluosaigai-bot-core'
 
 const RUNNING_STATUSES = ['connecting', 'open', 'cooling'] // 本 tab 在跑（error 不算）
@@ -182,7 +195,9 @@ const STATUS_LABELS = {
 
 export default {
   name: 'BotCard',
+  components: { BotStudio },
   props: {
+    getTools: Function,
     bot: { type: Object, required: true },
     providers: { type: Array, default: () => [] },
     // P3c：远端观战缓冲不经过中继（dev-state 只有运行态），远端面板隐藏观战区
@@ -533,4 +548,10 @@ export default {
   .bot-card__edit fieldset { min-width: 0; }
   .bot-card__edit input, .bot-card__edit select { max-width: 100%; }
 }
+.bot-card__edit .generation-settings { display: grid; gap: 10px; min-width: 0; }
+.bot-card__edit .generation-settings label { display: block; min-height: 44px; line-height: 1.65; }
+.bot-card__edit .generation-settings input:not([type=checkbox]),
+.bot-card__edit .generation-settings textarea,
+.bot-card__edit .generation-settings select { display: block; box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; padding: 7px; min-height: 44px; font-size: 16px; }
+.bot-card__edit .generation-settings input[type=checkbox] { width: 20px; height: 20px; margin: 12px 6px; vertical-align: middle; }
 </style>

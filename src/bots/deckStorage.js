@@ -77,6 +77,13 @@ function mergeDeck(base, local, disk, conflict) {
 }
 
 export function createDeckStorage(storage, setFlag, locks) {
+  const pinKey = id => 'kuoluosaigai:pins:v1:' + id
+  function pinnedRooms(id) {
+    const rows = JSON.parse(storage.getItem(pinKey(id)) || '[]')
+    if (!Array.isArray(rows) || rows.some(r => typeof r?.room !== 'string' || !Array.isArray(r.values) ||
+      r.values.length > 12 || r.values.some(x => typeof x !== 'string' || x.length > 320))) throw Error('保存的房间资料不可读')
+    return rows
+  }
   let baseline
   let original
   let pending
@@ -131,7 +138,37 @@ export function createDeckStorage(storage, setFlag, locks) {
   return {
     memoryOnly: storage.memoryOnly,
     sharedUnavailable: !locks?.request || !!storage.memoryOnly,
+    withAuditLock(task) {
+      if (!locks?.request || storage.memoryOnly) throw Error('需要可靠的存储和 Web Locks')
+      return locks.request(CONFIG_KEY + ':pool', { ifAvailable: true }, lock => {
+        if (!lock) throw Error('仍有请求占用账本，请稍后重试')
+        return task()
+      })
+    },
+    backupSpending(id, value) {
+      const key = 'kuoluosaigai:usage-backup:v1:' + id + ':' + value.pending
+      const raw = JSON.stringify(value)
+      storage.setItem(key, raw)
+      if (storage.getItem(key) !== raw) throw Error('备份失败')
+    },
     withSharedLock: task => locks?.request ? locks.request(CONFIG_KEY + ':pool', task) : task(),
+    readPins(id, room) {
+      try { return pinnedRooms(id).find(r => r.room === room)?.values || [] }
+      catch { setFlag('storageDegraded', true); return [] }
+    },
+    savePins(id, room, values) {
+      if (storage.memoryOnly) return false
+      try {
+        const rows = pinnedRooms(id).filter(r => r.room !== room)
+        if (values.length) rows.push({ room, values })
+        const raw = JSON.stringify(rows)
+        storage.setItem(pinKey(id), raw)
+        return raw === storage.getItem(pinKey(id))
+      } catch { setFlag('storageDegraded', true); return false }
+    },
+    removePins(id) {
+      try { storage.removeItem(pinKey(id)) } catch { setFlag('storageDegraded', true) }
+    },
     readSpending(id) {
       const raw = storage.getItem('kuoluosaigai:usage:v1:' + id)
       if (raw == null) return null

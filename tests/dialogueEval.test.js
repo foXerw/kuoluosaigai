@@ -27,3 +27,18 @@ it('checks local dialogue samples, rejecting failures without echoing private te
     rmSync(dir, { force: true, recursive: true })
   }
 })
+
+it('checks negation, target and information lost before delivery', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dialogue-visible-'))
+  try {
+    const file = join(dir, 'replies.jsonl')
+    writeFileSync(file, [
+      { expected: 'reply', reply: '并不是九点去西湖。', required: ['九点', '西湖'] },
+      { expected: 'reply', reply: '我在。九点去西湖。', delivered: ['我在。'], target: 'A', expectedTarget: 'B' },
+    ].map(row => JSON.stringify(row)).join('\n'))
+    const result = spawnSync(process.execPath, ['scripts/eval-dialogue.mjs', file], { encoding: 'utf8' })
+    expect(result.status).toBe(1)
+    for (const name of ['关键信息', '回复对象', '送达完整']) expect(result.stdout).toContain(name + ' 0/1')
+    expect(result.stdout).not.toContain('西湖')
+  } finally { rmSync(dir, { force: true, recursive: true }) }
+})

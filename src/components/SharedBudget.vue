@@ -21,10 +21,12 @@
       </template>
       <button type="submit" :disabled="enabled && !valid">保存共享预算</button>
     </form>
+    <BudgetAudit v-if="editable && store.audit" :store="store" />
   </section>
 </template>
 
 <script setup>
+import BudgetAudit from './BudgetAudit.vue'
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { validSharedBudget, reasonText } from 'kuoluosaigai-bot-core'
 const props = defineProps({ store: { type: Object, required: true }, editable: Boolean })

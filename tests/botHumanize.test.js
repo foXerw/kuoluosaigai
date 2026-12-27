@@ -183,13 +183,13 @@ describe('planReply', () => {
     expect(out.segments).toHaveLength(1)
   })
 
-  it('长度目标二次截断生效', () => {
+  it('短句目标不能截断完整回复', () => {
     const out = planReply('一二三四五六七八九十十一十二十三', {
       rng: seq([0.5, 0.5]), // 无标点 → 单段；括号不中；句号不中
       targetLen: 6,
       allowSegments: false,
     })
-    expect(Array.from(out.segments[0]).length).toBeLessThanOrEqual(12)
+    expect(out.segments).toEqual(['一二三四五六七八九十十一十二十三'])
   })
 
   it('语气尾缀也计入 target+6：超限时放弃装饰而不是超发', () => {

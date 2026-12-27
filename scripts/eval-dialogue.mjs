@@ -18,10 +18,15 @@ const addresses = [
   ['> ANON-ABCD: 昨天的计划', 'direct'], ['> 阿宁: 你觉得 Nova 怎样？', 'other'],
   ['supernova star', 'ambient'], ['＠Ｎｏｖａ 明天呢', 'direct'], ['Nova，去吗', 'direct'],
   ['@BOT·Nova 晚上好', 'direct'], ['@Alice @Nova 你们呢', 'direct'],
+  ['@Nova. Can you help?', 'direct'], ['@Robin、@Nova 两位好', 'direct'],
+  ['我刚问完Nova，你觉得呢', 'ambient'],
   ['今天有人吗', 'ambient'], ['@ANON-ZZZZ 咖啡好了', 'other'],
 ]
 const self = 'ANON-ABCD'
 addresses.forEach(([line, expected], i) => check('寻址', i + 1, routeTurn(line, 'Nova', self) === expected))
+for (const [i, input] of ['@小李 在吗', '@小李在吗', '@小李：帮忙看看'].entries()) {
+  check('中文点名', i + 1, routeTurn(input, '小李', self) === 'direct')
+}
 const roomId = 'amber'
 const session = createConversation({ name: 'Nova', now: () => 1 })
 const first = { roomId, nick: 'ANON-AAAA', text: '明天约好去云顶看日出' }
@@ -48,23 +53,51 @@ for (const [i, sample] of ['[沉默]', '到时候见！', '明天。一起看日
     reply.segments.length <= 4 && reply.segments.every(s => Array.from(s).length <= 280))
 }
 
+// Assess the room-visible answer. These deterministic checks are deliberately
+// conservative around negations. They do not attempt to judge all semantics.
+const normalize = s => s.normalize('NFKC').replace(/[（(](笑|草|不是)[）)]/gu, '').replace(/[\s。！？!?，,.]/gu, '').toLowerCase()
+function affirmed(text, word) {
+  const clauses = text.normalize('NFKC').split(/[，,。！？!?；;\n]|改(?:为|成)|而是|instead/iu)
+  return clauses.some(clause => {
+    const i = clause.toLowerCase().indexOf(word.normalize('NFKC').toLowerCase())
+    if (i < 0) return false
+    const before = clause.slice(Math.max(0, i - 18), i)
+    return !/(?:不要|没有|不是|并非|不去|不在|取消|作废|原来|原定|别去|\b(?:not|never|no)\b)/iu.test(before) &&
+      !/(?:取消了?|已作废|不对|不去了)/u.test(clause.slice(i + word.length))
+  })
+}
+session.observe(first)
+session.observe({ ...first, text: '更正，改成九点去西湖' })
+frames.forEach(session.observe)
+const updated = session.context({ roomId, focus, frames, self })
+check('事实与送达', 1, updated.hint.includes('九点去西湖') && !updated.hint.includes('云顶'))
+check('事实与送达', 2, !affirmed('并不是九点去西湖。', '九点'))
+for (const n of [2, 8, 18, 30]) {
+  const final = planReply('原来约的是七点去云顶，后来改成九点去西湖。', { rng: () => .3, targetLen: n }).segments.join('')
+  check('事实与送达', n + 1, affirmed(final, '九点') && affirmed(final, '西湖') && !affirmed(final, '七点'))
+}
 if (process.argv[2]) {
   const rows = readFileSync(process.argv[2], 'utf8').trim().split(/\r?\n/)
-  const normalize = s => s.normalize('NFKC').replace(/[\s。！？!?]/gu, '').toLowerCase()
   rows.forEach((raw, i) => {
     let row
     try { row = JSON.parse(raw) } catch { /* never log input */ }
     const valid = row && typeof row.reply === 'string' && ['reply', 'silent'].includes(row.expected) &&
       ['required', 'forbidden'].every(key => row[key] === undefined ||
         (Array.isArray(row[key]) && row[key].every(v => typeof v === 'string' && v.trim()))) &&
+      (row.delivered === undefined || (Array.isArray(row.delivered) && row.delivered.every(s => typeof s === 'string'))) &&
+      (row.expectedTarget === undefined || (typeof row.expectedTarget === 'string' && typeof row.target === 'string')) &&
       (row.previous === undefined || typeof row.previous === 'string')
     if (!valid) throw new Error('样本格式错误，行号 ' + (i + 1))
-    const text = row.reply.trim()
+    const segments = row.delivered || [row.reply]
+    const text = segments.join('').trim()
+    if (row.expectedTarget !== undefined) check('样本 · 回复对象', i + 1, row.target === row.expectedTarget)
+    if (row.delivered) check('样本 · 送达完整', i + 1, row.expected === 'silent' ||
+      normalize(row.reply) === normalize(text))
     const silent = !text || text === '[沉默]'
     check('样本 · 发言时机', i + 1, silent === (row.expected === 'silent'))
     if (row.expected === 'reply') {
-      check('样本 · 长度', i + 1, !silent && Array.from(text).length <= 280)
-      if (row.required?.length) check('样本 · 关键信息', i + 1, row.required.every(word => text.includes(word)))
+      check('样本 · 长度', i + 1, !silent && segments.length <= 4 && segments.every(s => Array.from(s).length <= 280))
+      if (row.required?.length) check('样本 · 关键信息', i + 1, row.required.every(word => affirmed(text, word)))
       if (row.previous) check('样本 · 避免重复', i + 1, normalize(row.previous) !== normalize(text))
     }
     if (row.forbidden?.length) check('样本 · 避免越界', i + 1, row.forbidden.every(word => !text.includes(word)))

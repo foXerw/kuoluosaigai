@@ -440,10 +440,10 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
     return requestRoom({ type: 'create' })
   }
 
-  function send(text, requestId, retry = false) {
+  function send(text, requestId, retry = false, replyTo) {
     if (!canSend.value || !currentRoom.value || pendingRoomAction) return false
     if (requestId) {
-      return sendFrame({ type: 'message', text, badge, requestId, privateEcho: true, retry, roomId: currentRoom.value })
+      return sendFrame({ type: 'message', text, badge, requestId, privateEcho: true, retry, ...(replyTo ? { replyTo } : {}), roomId: currentRoom.value })
     }
     return sendFrame({ type: 'message', text, badge })
   }

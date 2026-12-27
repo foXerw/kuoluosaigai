@@ -66,6 +66,7 @@
           :key="bot.id"
           :bot="bot"
           :providers="store.providers"
+          :get-tools="store.tools"
           @start="store.startBot(bot.id)"
           @cancel-generation="store.cancelGeneration(bot.id)"
           @stop="store.stopBot(bot.id)"

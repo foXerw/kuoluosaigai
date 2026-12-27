@@ -95,7 +95,10 @@ export function useComposer(chat) {
     state.draft = ''
     state.retry = null
     state.error = ''
-    if (!chat.send(text.trim(), id, !!retryId)) settle({ requestId: id })
+    const ref = state.reply
+    state.reply = null
+    const replyTo = ref?.id && text.startsWith('@' + ref.nick + ' ') ? [ref.id] : []
+    if (!chat.send(text.trim(), id, !!retryId, ...replyTo)) settle({ requestId: id })
   }
 
   function interrupt() {

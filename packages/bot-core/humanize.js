@@ -180,23 +180,32 @@ export function splitSegments(text, max = HUMANIZE_DEFAULTS.maxSegments) {
  * @param {{ rng?: () => number, targetLen?: number, allowSegments?: boolean }} [opts]
  * @returns {{ silent: boolean, segments: string[] }}
  */
-export function planReply(text, { rng = Math.random, targetLen = DEFAULT_TARGET, allowSegments = true } = {}) {
+export function planReply(text, { rng = Math.random, allowSegments = true } = {}) {
   const trimmed = typeof text === 'string' ? text.trim() : ''
   if (!trimmed || isSilence(trimmed)) return { silent: true, segments: [] }
 
-  const body = truncateToTarget(trimmed, targetLen)
-  const pieces = splitSegments(body)
-  const doSplit = allowSegments && pieces.length >= 2 && rng() < HUMANIZE_DEFAULTS.segmentProb
-
-  // 语气尾缀也算进目标长度上限：装饰让一段超发就丢掉装饰，而不是超发。
-  const targetN = Number.isFinite(targetLen) ? Math.max(2, Math.floor(targetLen)) : DEFAULT_TARGET
-  const cap = Math.min(MAX_TEXT, targetN + 6)
-  const raw = doSplit ? pieces : [body]
-  const segments = raw
-    .map((s) => {
-      const toned = applyTone(s, rng)
-      return charLength(toned) <= cap ? toned : s
-    })
-    .filter(Boolean)
+  // Length is a prompting preference. Never erase a correction or append
+  // an invented reaction to a completed answer. The wire cap still applies.
+  const segments = []
+  let line = ''
+  const parts = splitSegments(trimmed, Number.MAX_SAFE_INTEGER)
+  if (Array.from(trimmed).length <= MAX_TEXT) {
+    const split = allowSegments && parts.length >= 2 && rng() < HUMANIZE_DEFAULTS.segmentProb
+    const pieces = split ? splitSegments(trimmed) : [trimmed]
+    return { silent: false, segments: pieces.map(s =>
+      s.length > 1 && s.endsWith('。') && rng() < HUMANIZE_DEFAULTS.periodDropProb ? s.slice(0, -1) : s) }
+  }
+  for (const part of parts) {
+    if (charLength(part) > MAX_TEXT) return { silent: true, segments: [], tooLong: true }
+    if (charLength(line + part) > MAX_TEXT) {
+      segments.push(line)
+      line = ''
+    }
+    line += part
+  }
+  if (line) segments.push(line)
+  if (segments.length > (allowSegments ? HUMANIZE_DEFAULTS.maxSegments : 1)) {
+    return { silent: true, segments: [], tooLong: true }
+  }
   return { silent: false, segments }
 }

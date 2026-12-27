@@ -133,7 +133,7 @@ export function createRhythm({
      *   typingDelay 取得并自行按 totalDelayCapMs 合计封顶。
      */
     decide({
-      mentions = false,
+      mentions = false, deferGap = false,
       isOwner = false,
       isFamily = false,
       isSelf = false,
@@ -145,7 +145,7 @@ export function createRhythm({
       if (cooldownUntil !== null) return null // 家族冷却：点名也不放行的 bot 级静默
       if (!mentions && afkUntil !== null && t < afkUntil) return null
       if (!mentions && hourCount >= p.hourlyCap) return null
-      if (lastSpokenAt !== null && t - lastSpokenAt < p.minGapMs) return null
+      if (!deferGap && lastSpokenAt !== null && t - lastSpokenAt < p.minGapMs) return null
       if (familyStreak >= streakLimit) {
         // streak 归零：进家族冷却并重掷下一轮阈值（缓存）
         cooldownUntil = t + between(rng, p.cooldownMs)

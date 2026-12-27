@@ -1580,3 +1580,91 @@ describe('P4 分段连发', () => {
   })
 })
 
+
+describe('addressed questions and confirmed turns', () => {
+  beforeEach(() => { vi.useFakeTimers(); StubSocket.instances = [] })
+  afterEach(() => vi.useRealTimers())
+  function echo(socket, rejected = false) {
+    const message = framesOf(socket).filter(f => f.type === 'message').at(-1)
+    socket.emit(rejected ? { type: 'error', requestId: message.requestId } :
+      { ...message, id: 'ack', ts: 500, nick: 'ANON-7K2Q' })
+  }
+  it('waits out the speaking gap then sends a queued direct question once', async () => {
+    const first = deferred()
+    const fetchImpl = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(llmOk('第二条'))
+    const ctx = makeRunner({ fetchImpl, rng: always(.2), sleepMode: 'auto', humanize: true })
+    const socket = land(ctx)
+    socket.emit(msgFrame({ text: '有人吗' }))
+    await flush()
+    socket.emit(msgFrame({ text: '@Nova 能进房吗', nick: 'ANON-BBBB' }))
+    first.resolve(llmOk('我在'))
+    await flush()
+    expect(fetchImpl).toHaveBeenCalledOnce()
+    ctx.setT(8000)
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    expect(fetchImpl.mock.calls[1][1].body).toContain('能进房吗')
+    expect(framesOf(socket).filter(f => f.type === 'message')).toHaveLength(2)
+  })
+  it('records one accepted turn, uses operator corrections and does not reuse them after clearing', async () => {
+    const ctx = makeRunner({ rng: always(.2), sleepMode: 'auto', humanize: true })
+    const socket = land(ctx)
+    socket.emit(msgFrame({ text: '@Nova 约好几点' }))
+    await flush()
+    expect(ctx.runner.tools.snapshot().answer).toBeNull()
+    echo(socket)
+    const answer = ctx.runner.tools.snapshot().answer
+    expect(answer.text).toContain('你好')
+    ctx.runner.tools.feedback('roomA', answer.id, 'bad', '请改为九点', true)
+    ctx.setT(8000)
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(ctx.fetchImpl).toHaveBeenCalledTimes(2)
+    expect(ctx.fetchImpl.mock.calls[1][1].body).toContain('请改为九点')
+    ctx.runner.clearBuffer()
+    expect(ctx.runner.tools.snapshot()).toMatchObject({ answer: null, notes: [] })
+  })
+  it('does not assume delivery after rejection or send a cancelled queue entry', async () => {
+    const ctx = makeRunner({ rng: always(.2), sleepMode: 'auto', humanize: true })
+    const socket = land(ctx)
+    socket.emit(msgFrame({ text: '@Nova 最近很难过' }))
+    await flush()
+    echo(socket, true)
+    expect(ctx.runner.tools.snapshot().answer).toBeNull()
+    socket.emit(msgFrame({ text: '@Nova 明天去吗' }))
+    ctx.runner.cancelGeneration()
+    ctx.setT(9000)
+    await vi.advanceTimersByTimeAsync(9000)
+    expect(ctx.fetchImpl).toHaveBeenCalledOnce()
+    socket.emit(msgFrame({ text: '那怎么办' }))
+    await flush()
+    expect(ctx.fetchImpl.mock.calls[1][1].body).not.toContain('刚和这位成员聊过')
+  })
+  it('rechecks the schedule at final dispatch, including later segments', async () => {
+    let left = 1
+    const gate = { allowSpeak: () => true, canDeliver: () => left > 0 }
+    const ctx = makeRunner({ rng: always(.2), humanize: true, humanizeRng: always(.1), gate,
+      fetchImpl: vi.fn(async () => llmOk('好的。可以。')) })
+    const socket = land(ctx)
+    socket.emit(msgFrame({ text: '@Nova 来吗' }))
+    ctx.resolveSleep()
+    await flush()
+    ctx.resolveSleep()
+    await flush()
+    left = 0
+    ctx.resolveSleep()
+    await flush()
+    expect(framesOf(socket).filter(f => f.type === 'message')).toHaveLength(1)
+  })
+  it('does not send a stale answer when a correction arrives during generation', async () => {
+    const response = deferred()
+    const ctx = makeRunner({ rng: always(.2), sleepMode: 'auto', humanize: true,
+      fetchImpl: vi.fn().mockReturnValueOnce(response.promise).mockResolvedValue(llmOk('九点去西湖')) })
+    const socket = land(ctx)
+    socket.emit(msgFrame({ text: '@Nova 明天约好七点去云顶' }))
+    await flush()
+    socket.emit(msgFrame({ text: '@Nova 改成九点去西湖' }))
+    response.resolve(llmOk('七点去云顶'))
+    await flush()
+    expect(framesOf(socket).filter(f => f.type === 'message').map(f => f.text)).toEqual(['九点去西湖'])
+  })
+})
