@@ -485,8 +485,13 @@ test('draining an old slot reunites a private room through the same gateway with
   await b.locator('.chat__body').filter({ hasText: '保留这条草稿' }).waitFor()
   await b.locator('.chat__field').fill('已收到')
   await b.locator('.chat__field').press('Enter')
-  await a.locator('.chat__body').filter({ hasText: '已收到' }).waitFor()
-  for (const page of [a, b]) assert.equal(await page.locator('.chat__body').count(), 2)
+  // Delivery to the peer and the sender's echo render independently.
+  for (const page of [a, b]) {
+    const messages = page.locator('.chat__body')
+    await messages.filter({ hasText: '已收到' }).waitFor()
+    assert.deepEqual((await messages.allTextContents()).map(text => text.trim()),
+      ['> 保留这条草稿', '> 已收到'])
+  }
   assert.deepEqual(errors, [])
 })
 
