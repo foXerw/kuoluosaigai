@@ -388,6 +388,12 @@ function statusRender(o, snap, dataDir) {
   print('deviceId：' + (meta.deviceId === null || meta.deviceId === undefined ? 'null（尚未 boot/铸造设备令牌）' : String(meta.deviceId)))
   print('设备链路：' + (meta.paired ? '已配对' : '未配对') + ' · ' + (typeof meta.linkStatus === 'string' ? meta.linkStatus : '未接线'))
   print('进程运行时长：' + (Number.isFinite(meta.uptimeMs) ? Math.floor(meta.uptimeMs / 1000) + ' 秒' : '未知'))
+  if (meta.shared) {
+    const pool = meta.shared
+    print('共享费用 · 今日 ' + (pool.today ?? '—') + '/' + (pool.dailyLimit ?? '—') +
+      ' · 本月 ' + (pool.month ?? '—') + '/' + (pool.monthlyLimit ?? '—') +
+      (pool.code ? ' · ' + (reasonText(pool.code) || pool.code) : ''))
+  }
   print('全局小时闸：' + (meta.globalHourCount === null || meta.globalHourCount === undefined ? '未配置（未安装≠未消耗，别读成 0）' : meta.globalHourCount + ' 条/已用（本小时）'))
   print('restartRequired：' + (meta.restartRequired ? '有——见顶部 !! 横幅' : '无待进程重启的变更'))
   if (bots.length === 0) {
@@ -413,6 +419,8 @@ function statusRender(o, snap, dataDir) {
           (b.limits ? '/' + b.limits.hourlyCap + ' | 请求 ' + b.limits.attempts +
             (b.limits.budget ? '/' + b.limits.budget.requests + ' | 费用上限 ' + b.limits.budget.limit : '') +
             (reasonText(b.limits.reasonCode) ? ' | ' + reasonText(b.limits.reasonCode) : '') +
+            (b.limits.generating ? ' | 正在生成' : '') +
+            (b.limits.fallback ? ' | 备用模型' : '') +
             (b.limits.providerPending ? ' | 服务商或模型已修改，请重新启动机器人' : '') +
             (b.limits.resumeAt && !b.limits.providerPending && !b.limits.pending ? ' | 预计恢复 ' + new Date(b.limits.resumeAt).toISOString() : '') +
             (b.limits.pending ? ' | 额度变更待重启机器人' : '') : '') +

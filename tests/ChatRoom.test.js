@@ -330,6 +330,21 @@ describe('ChatRoom', () => {
     w.unmount() // 清掉 online>1 触发的 2s 历史窗口定时器
   })
 
+  it('addresses the selected nickname without losing a written draft', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    s.emit({ type: 'assign', nick: 'ANON-AAAA' })
+    s.emit({ type: 'joined', roomId: 'setsubun', online: 1, selfId: 1 })
+    s.emit({ type: 'message', roomId: 'setsubun', text: 'hello', nick: 'ANON-BBBB', id: 'm1', ts: 123 })
+    await w.vm.$nextTick()
+    const field = w.get('.chat__field')
+    await field.setValue('@ANON-CCCC 稍等')
+    await w.get('.chat__nick').trigger('click')
+    expect(field.element.value).toBe('@ANON-BBBB 稍等')
+    w.unmount()
+  })
+
   it('treats a private self echo as acceptance without leaking the request ID into history', async () => {
     const w = mountRoom()
     await flush()

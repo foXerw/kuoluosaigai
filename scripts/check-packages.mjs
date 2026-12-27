@@ -27,7 +27,9 @@ try {
   fs.writeFileSync(path.join(cwd, 'config.mjs'), `export default {
     name:'test', serverUrl:'ws://127.0.0.1:9999',
     provider:{apiKey:'offline-test', model:'stub', baseUrl:'https://example.invalid/v1'},
+    sharedBudget:{input:2,output:8,dailyLimit:1},
     bots:[{id:'nova', name:'Nova', room:'nebula', persona:'向导',
+      generation:{protocol:'responses', stream:true, maxTokens:128},
       budget:{requests:3, limit:0.02, dailyLimit:0.03, input:2, output:8, autoResume:true}}]
   }`)
   const result = run([path.join(installed, 'bin/saigai-bot.js'), 'validate', path.join(cwd, 'config.mjs')])

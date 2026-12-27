@@ -1,11 +1,7 @@
-// LlmClient（Task 4 / spec §4、§11）：OpenAI 兼容 chat/completions 客户端。
-// 原生 fetch + AbortController，零依赖、纯异步，不依赖 Vue、不 import 其他 bot-core 模块。
-//
-// 设计钉死（对 Task 7 runner 的契约，改动须同步 runner）：
-// - LlmError.kind ∈ auth|rate|server|timeout|network|bad-response，供 runner 分流
-//   （auth → 立即停用 bot；rate/server/timeout/network → 本次放弃）。
-// - 重试语义：auth/bad-response 立即抛不重试；rate/server/timeout/network sleep 后
-//   恰好重试一次，第二次仍败才抛。无指数退避、无流式（YAGNI）。
+import { requestFor, usageOf, responseText, readStream } from './modelProtocol.js'
+
+// At most one retry. An explicit overload/rejection can use the configured
+// same-provider fallback. Do not retry malformed or interrupted streams.
 // - 安全红线 B9/A3：apiKey 只出现在 fetch 的 Authorization 头；LlmError 的 message、
 //   自有属性、JSON.stringify 结果不得含 key——detail 只放状态码/err.name 等安全摘要，
 //   绝不放 response body 或请求配置。
@@ -41,35 +37,37 @@ function invalidCompletion(detail, usage) {
   return error
 }
 
-function tokenCount(n) {
-  return Number.isSafeInteger(n) && n > 0 ? n : 0
-}
-
-/** 从 2xx 响应解析出 { text, promptTokens, completionTokens }；畸形一律 bad-response。 */
-async function parseResponse(res) {
+async function parseResponse(res, { protocol, stream, onDelta, signal }) {
   const kind = classifyStatus(res.status)
-  if (kind) throw new LlmError(kind, `HTTP ${res.status}`)
-  if (!res.ok) throw new LlmError('bad-response', `HTTP ${res.status}`)
-  let data
-  try {
-    data = await res.json()
-  } catch {
-    throw invalidCompletion('响应非 JSON', { promptTokens: 0, completionTokens: 0 })
+  if (kind) throw new LlmError(kind, 'HTTP ' + res.status)
+  if (!res.ok) throw new LlmError('bad-response', 'HTTP ' + res.status)
+  let result
+  if (stream && !res.headers?.get?.('content-type')?.includes('application/json')) {
+    try {
+      result = await readStream(res.body, protocol, onDelta, signal)
+    } catch {
+      throw new LlmError('bad-response', '流式响应不完整')
+    }
+  } else {
+    let data
+    try { data = await res.json() } catch {
+      if (signal.aborted) throw new LlmError('timeout')
+      throw invalidCompletion('响应非 JSON', { promptTokens: 0, completionTokens: 0 })
+    }
+    result = { text: responseText(data, protocol), ...usageOf(data) }
   }
-  const usage = {
-    promptTokens: tokenCount(data?.usage?.prompt_tokens),
-    completionTokens: tokenCount(data?.usage?.completion_tokens),
-  }
-  const content = data?.choices?.[0]?.message?.content
-  if (typeof content !== 'string' || content.trim() === '') {
-    throw invalidCompletion('choices/content 畸形', usage)
-  }
-  return { text: content.trim(), ...usage }
+  const { text, ...usage } = result
+  if (typeof text !== 'string' || !text.trim()) throw invalidCompletion('回复正文无效', usage)
+  return { text: text.trim(), ...usage }
 }
 
 /** 单次请求：AbortController 控超时；fetch 抛出时 AbortError→timeout、其余→network。 */
-async function requestOnce({ fetchImpl, url, headers, body, timeoutMs, onRejected }) {
+async function requestOnce({ fetchImpl, url, headers, body, timeoutMs, onRejected, protocol, stream, onDelta, signal }) {
+  let resStarted = false
   const ac = new AbortController()
+  const abort = () => ac.abort()
+  signal?.addEventListener('abort', abort, { once: true })
+  if (signal?.aborted) abort()
   const timer = setTimeout(() => ac.abort(), timeoutMs)
   try {
     let res
@@ -79,11 +77,18 @@ async function requestOnce({ fetchImpl, url, headers, body, timeoutMs, onRejecte
       if (err && err.name === 'AbortError') throw new LlmError('timeout', `${timeoutMs}ms`)
       throw new LlmError('network', err && err.name ? String(err.name) : 'unknown')
     }
+    resStarted = true
     // Only an explicit negative HTTP response releases the reservation.
     // A lost response may still be billed.
     if (!res.ok && res.status >= 400) onRejected?.()
-    return await parseResponse(res)
+    return await parseResponse(res, { stream, protocol, onDelta, signal: ac.signal })
+  } catch (err) {
+    if (err.usage) throw err
+    if (signal?.aborted) throw new LlmError('cancelled')
+    if (ac.signal.aborted && resStarted) throw new LlmError('bad-response', '响应中断')
+    throw err
   } finally {
+    signal?.removeEventListener('abort', abort)
     clearTimeout(timer) // 成功/失败都撤定时器，不留悬挂 timer
   }
 }
@@ -100,27 +105,32 @@ export async function chatCompletion({
   temperature = 0.9,
   timeoutMs = 30000,
   retryDelayMs = 1000,
+  protocol = 'chat', stream = false, maxTokens, fallbackModel, onDelta, signal,
   beforeRequest,
   onRejected,
   fetchImpl = globalThis.fetch,
   sleep = defaultSleep,
 }) {
-  const url = `${String(provider.baseUrl).replace(/\/+$/, '')}/chat/completions`
+  const base = String(provider.baseUrl).replace(/\/+$/, '')
   const headers = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${provider.apiKey}`,
   }
-  const body = JSON.stringify({ model, temperature, messages })
-  let lastError = null
+  let lastError
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) await sleep(retryDelayMs)
-    beforeRequest?.()
+    if (signal?.aborted) throw new LlmError('cancelled')
+    const fallback = !!(fallbackModel && fallbackModel !== model && ['server', 'rate'].includes(lastError?.kind))
+    const current = fallback ? fallbackModel : model
+    const { path, body } = requestFor({ protocol, model: current, temperature, messages, stream, maxTokens })
+    beforeRequest?.({ fallback })
     try {
-      return await requestOnce({ fetchImpl, url, headers, body, timeoutMs, onRejected })
+      return await requestOnce({ fetchImpl, url: base + path, headers, body, timeoutMs, onRejected,
+        protocol, stream, onDelta, signal })
     } catch (err) {
       const llmError =
         err instanceof LlmError ? err : new LlmError('network', err && err.name ? String(err.name) : 'unknown')
-      if (llmError.kind === 'auth' || llmError.kind === 'bad-response') throw llmError
+      if (['cancelled', 'auth', 'bad-response'].includes(llmError.kind)) throw llmError
       lastError = llmError
     }
   }

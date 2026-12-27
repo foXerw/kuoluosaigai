@@ -211,8 +211,10 @@ export async function runDoctor(options) {
   await check('provider 连通性', async () => {
     if (!cfg) return { ok: false, detail: '未实测：配置校验未通过，没有 provider 参数可测' }
     const t0 = now()
+    const { protocol = 'chat', stream = false, maxTokens = 64 } = cfg.bots?.[0]?.generation || {}
     try {
       await chatCompletion({
+        protocol, stream, maxTokens: Math.min(maxTokens, 64),
         provider: { baseUrl: cfg.provider.baseUrl, apiKey: cfg.provider.apiKey },
         model: cfg.provider.model,
         messages: [{ role: 'user', content: 'doctor 连通性探测：请只回复一个"好"字' }],
@@ -225,7 +227,7 @@ export async function runDoctor(options) {
       return {
         ok: true,
         detail:
-          '最小 chat/completions 实测成功（耗时 ' +
+          '最小 ' + (protocol === 'responses' ? 'responses' : 'chat/completions') + ' 实测成功（耗时 ' +
           Math.max(0, now() - t0) +
           'ms，' +
           cfg.provider.baseUrl +

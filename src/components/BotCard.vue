@@ -10,7 +10,7 @@
 
     <p v-if="bot.rt.error" class="bot-card__error">&gt; {{ bot.rt.error }}</p>
     <p v-else-if="reason" class="bot-card__error" role="status">{{ reason }}</p>
-    <p v-if="providerPending" role="status" class="bot-card__hint">服务商或模型已修改，请重新启动机器人。</p>
+    <p v-if="providerPending" role="status" class="bot-card__hint">服务商或模型已修改（含对话设置），请重新启动机器人。</p>
     <p v-if="resumeTime && !providerPending && !budgetPending" class="bot-card__hint">暂停调用 · 预计 {{ resumeTime }} UTC 恢复</p>
 
     <div class="bot-card__meta">
@@ -56,6 +56,16 @@
       <span v-if="bot.rt.consecutiveFailures"> · 连续失败 {{ bot.rt.consecutiveFailures }} 次</span>
       <span v-if="utc(bot.rt.lastSuccessAt)"> · 最近成功 {{ utc(bot.rt.lastSuccessAt) }} UTC</span>
     </p>
+    <p v-if="bot.rt.contextSize" class="bot-card__hint">
+      <span v-if="showWatch && bot.rt.tone">{{ bot.rt.tone }} · </span>本轮上下文 {{ bot.rt.contextSize }} 条 · 话题摘录 {{ bot.rt.noteCount }} 条 · 此前互动 {{ bot.rt.turnCount }} 轮
+      <span v-if="bot.rt.fallback"> · 已切换备用模型</span>
+    </p>
+    <p v-if="bot.rt.retryAfter > clock" class="bot-card__hint">模型连续失败，{{ utc(bot.rt.retryAfter) }} UTC 后再试。</p>
+    <div v-if="bot.rt.generating" class="bot-card__progress">
+      <span role="status">正在生成{{ bot.rt.generatedChars ? ' · ' + bot.rt.generatedChars + ' 字' : '' }}</span>
+      <p v-if="showWatch && bot.rt.partial">{{ bot.rt.partial }}</p>
+      <small>取消会停止本轮回复，已提交的请求可能计费。</small>
+    </div>
     <p v-if="bot.rt.unbudgeted" class="bot-card__hint" role="status">
       未设置费用上限，小时发言限制不能限制模型费用。
       <span v-if="bot.rt.unbudgeted === 'blocked'">请先由设备主人配置默认预算，再重新创建。</span>
@@ -66,6 +76,8 @@
     </div>
     <footer class="bot-card__ops">
       <button class="bot-card__start" :disabled="startDisabled || bot.rt.unbudgeted === 'blocked'" @click="bot.rt.unbudgeted ? confirmCost = true : $emit('start')">▶ 启动</button>
+      <button v-if="bot.rt.generating" class="bot-card__cancel" @click="$emit('cancel-generation')">取消生成</button>
+      <button v-if="!showWatch && running" @click="$emit('clear-buffer')">清空记忆</button>
       <button class="bot-card__stop" :disabled="stopDisabled" @click="$emit('stop')">■ 停止</button>
       <button v-if="showWatch" class="bot-card__expand" @click="expanded = !expanded">
         {{ expanded ? '收起观战' : '展开观战' }}
@@ -92,7 +104,7 @@
         </p>
         <p v-if="!frames.length" class="bot-card__empty">&gt; 缓冲为空——进房开聊或等 bot 自己开口。</p>
       </div>
-      <button class="bot-card__clear" @click="$emit('clear-buffer')">清空缓冲</button>
+      <button class="bot-card__clear" @click="$emit('clear-buffer')">清空缓冲与记忆</button>
     </div>
 
     <form v-if="editing" class="bot-card__edit" @submit.prevent="saveEdit">
@@ -128,7 +140,26 @@
           <small>日、月额度按 UTC 结算，同一机器人重启后继续累计。请用同一币种。估算达到上限后阻止下次调用，末次可能超额。单次额度每次启动重新计算。</small>
         </template>
       </fieldset>
-      <button :disabled="limitEnabled && !budgetValid" class="bot-card__save"  type="button" @click="saveEdit">保存</button>
+      <div v-if="showWatch" class="bot-card__ops">
+        <button type="button" class="bot-card__generation" :aria-expanded="generationOpen" @click="generationOpen = !generationOpen">对话与模型设置</button>
+      </div>
+      <fieldset v-if="showWatch && generationOpen">
+        <label>模型接口
+          <select v-model="generation.protocol">
+            <option value="chat">Chat · max_tokens</option>
+            <option value="completion">Chat · max_completion_tokens</option>
+            <option value="responses">Responses</option>
+          </select>
+        </label>
+        <label>上下文字符预算 <input v-model.number="generation.contextChars" type="number" min="512" max="16000"></label>
+        <label>输出 token 上限 <input v-model.number="generation.maxTokens" type="number" min="16" max="8192"></label>
+        <label>备用模型 <input v-model.trim="generation.fallbackModel" maxlength="128" placeholder="同一服务商，可留空"></label>
+        <label><input type="checkbox" v-model="generation.stream"> 流式预览</label>
+        <label><input type="checkbox" v-model="generation.memory"> 房间独立记忆</label>
+        <small>话题摘录仅存内存，空闲 20 分钟后失效。备用模型沿用当前接口和单价，仅遇限流或服务错误时切换。设置在下次启动后生效。</small>
+        <p v-if="!generationValid" role="alert">上下文需 512 至 16000 字符，输出需 16 至 8192 tokens。</p>
+      </fieldset>
+      <button :disabled="(limitEnabled && !budgetValid) || !generationValid" class="bot-card__save"  type="button" @click="saveEdit">保存</button>
     </form>
   </article>
 </template>
@@ -138,7 +169,7 @@
 // store 调用归 BotDeck（props 只有 {bot, providers}，不摸 store）。
 // 观战窗数据 = bot.bufferFrames()（store.getBuffer 的委托糖），rt.rev 是刷新信号；
 // B9：error 文案按 runner 契约永不含 key，卡片也只渲染 provider 的 name，不碰 apiKey。
-import { RHYTHM_DEFAULTS, estimatedCost, validBudget, restartState, periodAmounts, nearLimit, reasonText } from 'kuoluosaigai-bot-core'
+import { generationDefaults, validGeneration, sameGeneration, RHYTHM_DEFAULTS, estimatedCost, validBudget, restartState, periodAmounts, nearLimit, reasonText } from 'kuoluosaigai-bot-core'
 
 const RUNNING_STATUSES = ['connecting', 'open', 'cooling'] // 本 tab 在跑（error 不算）
 const STATUS_LABELS = {
@@ -157,12 +188,13 @@ export default {
     // P3c：远端观战缓冲不经过中继（dev-state 只有运行态），远端面板隐藏观战区
     showWatch: { type: Boolean, default: true },
   },
-  emits: ['start', 'start-unbudgeted', 'stop', 'request-stop', 'switch-room', 'clear-buffer', 'update', 'remove'],
+  emits: ['cancel-generation', 'start', 'start-unbudgeted', 'stop', 'request-stop', 'switch-room', 'clear-buffer', 'update', 'remove'],
   data() {
     return {
       clock: Date.now(),
       expanded: false,
       confirming: false,
+      generationOpen: false, generation: { ...generationDefaults },
       confirmCost: false,
       limitEnabled: false, pricing: {},
       editing: false,
@@ -171,7 +203,7 @@ export default {
     }
   },
   mounted() {
-    if (this.showWatch) this.clockTimer = setInterval(() => { this.clock = Date.now() }, 15000)
+    this.clockTimer = setInterval(() => { this.clock = Date.now() }, 15000)
   },
   beforeUnmount() { clearInterval(this.clockTimer) },
   computed: {
@@ -193,6 +225,7 @@ export default {
       if (!prices.dailyLimit && !prices.monthlyLimit) delete prices.autoResume
       return prices
     },
+    generationValid() { return validGeneration(this.generation) },
     budgetValid() { return validBudget(this.normalizedPricing) },
     activeBudget() {
       return 'activeBudget' in this.bot.rt ? this.bot.rt.activeBudget : this.bot.budget
@@ -279,6 +312,8 @@ export default {
       this.editing = !this.editing
       if (this.editing) {
         const b = this.bot
+        this.generation = { ...generationDefaults, ...b.generation }
+        this.generationOpen = false
         this.limitEnabled = !!b.budget && this.showWatch
         this.pricing = { ...(b.budget || { limit: '', input: '', output: '', requests: 50 }) }
         this.draft = {
@@ -292,6 +327,7 @@ export default {
       }
     },
     saveEdit() {
+      if (!this.generationValid || (this.limitEnabled && !this.budgetValid)) return
       this.$emit('update', {
         name: this.draft.name,
         persona: this.draft.persona,
@@ -299,6 +335,8 @@ export default {
         providerId: this.draft.providerId,
         model: this.draft.model,
         temperature: Number(this.draft.temperature),
+        ...(this.showWatch && !sameGeneration(this.generation, this.bot.generation)
+          ? { generation: { ...this.generation } } : {}),
         ...(this.showWatch && (this.limitEnabled || this.bot.budget)
           ? { budget: this.limitEnabled ? this.normalizedPricing : null } : {}),
       })
@@ -452,6 +490,9 @@ export default {
   margin: 0;
   opacity: 0.5;
 }
+.bot-card__progress { margin: 8px 0; padding: 8px; border-left: 2px solid currentColor; overflow-wrap: anywhere; }
+.bot-card__progress p { white-space: pre-wrap; margin: 5px 0; }
+.bot-card__edit input[type=checkbox] { flex: none; width: 18px; min-width: 18px; height: 18px; accent-color: var(--app-color); }
 .bot-card__edit {
   margin-top: 10px;
   border-top: 1px dashed #1f2a1f;

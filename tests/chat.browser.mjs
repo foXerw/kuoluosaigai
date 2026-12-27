@@ -1,6 +1,7 @@
 // Serve the production build and use independent browser contexts and real
 // WebSockets. Keep the whole exercise on loopback with temporary registries.
 import { test } from 'node:test'
+import { createServer as createModel } from 'node:http'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -297,6 +298,55 @@ test('an idle tab preserves the deck and a lease transfer stops the old backgrou
   assert.deepEqual(errors, [])
 })
 
+test('streaming bot holds the shared lock, previews privately and cancels without posting a fragment', { timeout: 40000 }, async t => {
+  const { browser, errors, origin, enter } = await isolatedChat(t, 3)
+  let calls = 0
+  const closed = Promise.withResolvers()
+  const model = createModel((req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', origin)
+    res.setHeader('Access-Control-Allow-Headers', 'authorization,content-type')
+    res.setHeader('Access-Control-Allow-Methods', 'POST,OPTIONS')
+    if (req.method === 'OPTIONS') return res.writeHead(204).end()
+    req.resume()
+    calls++
+    res.on('close', () => closed.resolve())
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write('data: {"choices":[{"delta":{"content":"仅供预览"}}]}\n\n')
+  })
+  await new Promise(resolve => model.listen(0, '127.0.0.1', resolve))
+  t.after(() => { model.closeAllConnections(); model.close() })
+  const peer = await enter(390)
+  await peer.locator('.chat__field:enabled').waitFor()
+  const panel = await browser.newPage({ reducedMotion: 'reduce' })
+  panel.setDefaultTimeout(14000)
+  panel.on('pageerror', e => errors.push(e.message))
+  await panel.goto(origin)
+  await panel.evaluate(baseUrl => localStorage.setItem('kuoluosaigai:bots:v1', JSON.stringify({
+    version: 1, providers: [{ id: 'p', name: 'local', apiKey: 'test-only', baseUrl }],
+    sharedBudget: { dailyLimit: 1, input: 2, output: 8 },
+    bots: [{ id: 'nova', name: 'Nova', persona: 'helper', chattiness: 100, model: 'mock',
+      providerId: 'p', roomId: 'nebula', generation: { stream: true } }],
+  })), 'http://127.0.0.1:' + model.address().port + '/v1')
+  await panel.reload()
+  await panel.locator('.boot__hint').click()
+  await panel.locator('.shell__botdeck').click()
+  await panel.locator('.bot-card__start').click()
+  await peer.locator('.chat__meta').filter({ hasText: '1 BOT' }).waitFor()
+  await peer.locator('.chat__field').fill('@Nova 你在吗')
+  await peer.locator('.chat__field').press('Enter')
+  await panel.getByText('仅供预览', { exact: true }).waitFor()
+  assert.equal(await panel.evaluate(async () => (await navigator.locks.query()).held.some(l => l.name.endsWith(':pool'))), true)
+  await panel.locator('.bot-card__cancel').click()
+  await panel.locator('.pool').filter({ hasText: '未结算' }).waitFor()
+  await panel.getByText('仅供预览').waitFor({ state: 'hidden' })
+  await panel.waitForFunction(async () => !(await navigator.locks.query()).held.some(l => l.name.endsWith(':pool')))
+  await closed.promise
+  assert.equal(calls, 1)
+  assert.equal(await peer.locator('.chat__body').count(), 1)
+  assert.equal(await panel.evaluate(() => JSON.stringify(localStorage).includes('仅供预览')), false)
+  assert.deepEqual(errors, [])
+})
+
 test('mobile downloads use the actual server, satisfy daemon validation and reject stale budgets', { timeout: 45000 }, async t => {
   const { browser, errors, origin, url } = await isolatedChat(t, 2)
   const ctx = await browser.newContext({ viewport: { width: 320, height: 668 }, reducedMotion: 'reduce' })
@@ -328,6 +378,14 @@ test('mobile downloads use the actual server, satisfy daemon validation and reje
   const fields = a.locator('.bot-card__edit input[type=number]')
   for (const [i, n] of ['0.01', '2', '8', '1', '0.03', '0.5'].entries()) await fields.nth(i).fill(n)
   await a.getByLabel(/周期额度重置后自动恢复/).check()
+  await a.locator('.bot-card__generation').click()
+  await a.getByLabel('流式预览').check()
+  await a.getByLabel('输出 token 上限').fill('120')
+  await a.getByText('设置共享预算').click()
+  await a.getByLabel('启用本机共享额度').check()
+  const limits = a.locator('.pool input[type=number]')
+  for (const [i, n] of ['1', '4', '2', '8'].entries()) await limits.nth(i).fill(n)
+  await a.getByText('保存共享预算').click()
   for (const selector of ['.bot-card__stop', '.bot-card__remove', '.bot-card__save']) {
     assert.ok((await a.locator(selector).boundingBox()).height >= 44)
   }
@@ -353,6 +411,9 @@ test('mobile downloads use the actual server, satisfy daemon validation and reje
     assert.equal(result.ok, true, JSON.stringify(result.errors))
     assert.equal(result.cfg.provider.apiKey, 'injected-test-key')
     assert.equal(result.cfg.serverUrl, url)
+    assert.deepEqual(result.cfg.sharedBudget, { dailyLimit: 1, monthlyLimit: 4, input: 2, output: 8 })
+    assert.equal(result.cfg.bots[0].generation.stream, true)
+    assert.equal(result.cfg.bots[0].generation.maxTokens, 120)
     assert.deepEqual(result.cfg.bots[0].budget, {
       limit: 0.01, input: 2, output: 8, requests: 1, dailyLimit: 0.03, monthlyLimit: 0.5, autoResume: true,
     })

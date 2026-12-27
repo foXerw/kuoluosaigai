@@ -60,12 +60,14 @@
           &gt; BOTS <span class="deck__count">[{{ store.bots.length }}/{{ maxBots }}]</span>
         </h3>
         <p v-if="atMax" class="deck__warn">&gt; MAX · {{ store.bots.length }}/{{ maxBots }} 已满，删一个才能再建。</p>
+        <SharedBudget :store="store" editable />
         <BotCard
           v-for="bot in store.bots"
           :key="bot.id"
           :bot="bot"
           :providers="store.providers"
           @start="store.startBot(bot.id)"
+          @cancel-generation="store.cancelGeneration(bot.id)"
           @stop="store.stopBot(bot.id)"
           @request-stop="store.requestStop(bot.id)"
           @switch-room="(rid) => store.switchBotRoom(bot.id, rid)"
@@ -150,11 +152,12 @@ import { focusDialog } from '../focusDialog'
 // 错过的 storage 事件靠打开补齐），window 'storage'(LEASE_KEY) 只作触发信号；判定
 // 全部交给 store.refreshLeases()——组件不复刻租约解析器/tabId 排除/新鲜度计算。
 import BotCard from './BotCard.vue'
+import SharedBudget from './SharedBudget.vue'
 import RemoteDeck from './RemoteDeck.vue'
 import { MAX_BOTS, PROVIDER_PRESETS } from '../bots/store'
 // R18(2)：新建表单的拟人参数默认取 core 权威常量——写死字面量会让 core 默认日后改动
 // 传不到 UI 新建的 bot（表单初值作为显式值流进 addBot，绕开 normalizeCfg 缺省）。
-import { DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE } from 'kuoluosaigai-bot-core'
+import { DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE, validSharedBudget } from 'kuoluosaigai-bot-core'
 import { buildConfigFile, exportGroups, exportEndpoint, checkExport } from '../bots/export'
 import { LEASE_KEY } from '../bots/lease'
 import { PUBLIC_ROOM_IDS } from '../theme/channels'
@@ -169,7 +172,7 @@ function localId(prefix) {
 export default {
   directives: { focusDialog },
   name: 'BotDeck',
-  components: { BotCard, RemoteDeck },
+  components: { BotCard, SharedBudget, RemoteDeck },
   props: {
     store: { type: Object, required: true },
     // 新建表单默认房间：App 传落地房；缺省时退回首个公共房（向后兼容）
@@ -315,8 +318,12 @@ export default {
       const group = this.groups.length === 1 ? this.groups[0] : this.groups.find(g => g.id === this.groupId)
       this.exportError = checkExport(group, this.targetUrl)
       if (this.exportError) return
+      if (this.store.sharedBudget != null && !validSharedBudget(this.store.sharedBudget)) {
+        this.exportError = '共享预算无效，请先检查额度和单价。'
+        return
+      }
       const text = buildConfigFile({
-        providers: [group.provider], bots: group.bots, serverUrl: this.targetUrl,
+        sharedBudget: this.store.sharedBudget, providers: [group.provider], bots: group.bots, serverUrl: this.targetUrl,
       })
       const blob = new Blob([text], { type: 'text/javascript;charset=utf-8' })
       const url = URL.createObjectURL(blob)

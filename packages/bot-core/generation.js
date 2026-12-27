@@ -1,0 +1,18 @@
+export const generationDefaults = Object.freeze({
+  contextChars: 3200, maxTokens: 256, protocol: 'chat', stream: false, memory: true, fallbackModel: '',
+})
+
+export function validGeneration(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).some(k => !Object.hasOwn(generationDefaults, k))) return false
+  const { contextChars, maxTokens, protocol, stream, memory, fallbackModel } = { ...generationDefaults, ...value }
+  return Number.isInteger(contextChars) && contextChars >= 512 && contextChars <= 16000 &&
+    Number.isInteger(maxTokens) && maxTokens >= 16 && maxTokens <= 8192 &&
+    ['chat', 'completion', 'responses'].includes(protocol) &&
+    typeof stream === 'boolean' && typeof memory === 'boolean' &&
+    typeof fallbackModel === 'string' && fallbackModel.length <= 128 && fallbackModel === fallbackModel.trim()
+}
+
+export function sameGeneration(a, b) {
+  return Object.entries(generationDefaults).every(([key, fallback]) => (a?.[key] ?? fallback) === (b?.[key] ?? fallback))
+}

@@ -173,6 +173,29 @@ describe('host P3b 设备链路', () => {
     })
   })
 
+  it('supports remote cancellation and only relays counters for an active stream', async () => {
+    const cancelGeneration = vi.fn()
+    let runner
+    const sharedBudget = { dailyLimit: 2, input: 1, output: 8 }
+    makeHost({
+      cfg: { ...cfg, sharedBudget },
+      createRunner: opts => {
+        runner = opts
+        return { ...fakeRunner(), cancelGeneration }
+      },
+    })
+    await host.boot()
+    runner.onDiagnostic({ generating: true })
+    expect(link.pushState).not.toHaveBeenCalled()
+    link.paired.mockReturnValue(true)
+    runner.onDiagnostic({ generating: true, generatedChars: 3, partial: 'private text' })
+    expect(host.snapshot().meta.shared).toMatchObject({ today: 0, dailyLimit: 2 })
+    expect(JSON.stringify(link.pushState.mock.calls)).toContain('"generating":true')
+    expect(JSON.stringify(link.pushState.mock.calls)).not.toContain('private text')
+    expect(captured.onCommand({ cmd: 'bot.cancel', args: { id: 'lixiao' } }).ok).toBe(true)
+    expect(cancelGeneration).toHaveBeenCalledOnce()
+  })
+
   it('onCommand 接到 deck：bot.stop 真停 runner', async () => {
     const stop = vi.fn()
     makeHost({

@@ -28,7 +28,7 @@
 // 转义策略（单一且钉死）：所有字符串值走 JSON.stringify——JSON 双引号串是合法 JS 字面量，
 // 反引号与 ${...} 在双引号内无插值语义，换行/引号/反斜杠转义为 \n \" \\，产物恒可解析。
 // core 权威缺省（R41 对照值）——与 BotDeck.vue R18(2) 同一来源，本文件不得抄字面量。
-import { DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE, RHYTHM_DEFAULTS, validBudget, botFieldErrors } from 'kuoluosaigai-bot-core'
+import { DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE, RHYTHM_DEFAULTS, validBudget, validSharedBudget, validGeneration, botFieldErrors } from 'kuoluosaigai-bot-core'
 //
 // 已知取舍（daemon Cfg 只有一数 provider）：多个 provider 被不同 bot 引用时，取**首个被
 // 引用者**（providers 数组序），provider.model 取首个引用它的 bot 的 model；未被引用的
@@ -111,6 +111,10 @@ function botLine(bot, index, taken) {
   if (temperature !== null) parts.push(temperature)
   const hourlyBudget = knob('hourlyBudget', bot.hourlyBudget, RHYTHM_DEFAULTS.hourlyCap) // R24「配了才存在」+ 30=缺省同值省略
   if (hourlyBudget !== null) parts.push(hourlyBudget)
+  if (bot.generation != null) {
+    if (!validGeneration(bot.generation)) throw new TypeError('生成参数无效')
+    parts.push('generation: ' + JSON.stringify(bot.generation))
+  }
   if (bot.budget != null) {
     if (!validBudget(bot.budget)) throw new TypeError('预算无效，请先检查费用上限、单价和请求次数。')
     const { limit, input, output, requests, dailyLimit, monthlyLimit, autoResume } = bot.budget
@@ -149,7 +153,8 @@ function pickProvider(providers, bots) {
  * }} input bots/providers 传 store 的响应式数组或裸对象皆可；缺省字段按「未设」处理（R18(1)）。
  * @returns {string} 配置文件全文
  */
-export function buildConfigFile({ providers = [], bots = [], deviceName = 'browser-deck', serverUrl = DEFAULT_SERVER_URL } = {}) {
+export function buildConfigFile({ providers = [], bots = [], sharedBudget, deviceName = 'browser-deck', serverUrl = DEFAULT_SERVER_URL } = {}) {
+  if (sharedBudget != null && !validSharedBudget(sharedBudget)) throw new TypeError('共享预算无效')
   const botList = Array.isArray(bots) ? bots : []
   const provList = Array.isArray(providers) ? providers : []
   const provider = pickProvider(provList, botList)
@@ -163,6 +168,7 @@ export function buildConfigFile({ providers = [], bots = [], deviceName = 'brows
     '  name: ' + q(deviceName || 'browser-deck') + ',',
     '  serverUrl: ' + q(serverUrl || DEFAULT_SERVER_URL) + ',',
     '  provider: { baseUrl: ' + q(provider.baseUrl) + ', apiKey: ' + API_KEY_ENV_PLACEHOLDER + ', model: ' + q(provider.model) + ' },',
+    ...(sharedBudget ? ['  sharedBudget: ' + JSON.stringify(sharedBudget) + ','] : []),
     '  bots: [',
   ]
   for (let i = 0; i < botList.length; i++) {
@@ -218,6 +224,7 @@ export function checkExport(group, serverUrl) {
     const missing = Object.keys(botFieldErrors({ ...bot, room: bot.roomId })).map(k => fields[k])
     if (!provider) missing.push('服务商')
     if (!model?.trim()) missing.push('模型')
+    if (bot.generation != null && !validGeneration(bot.generation)) missing.push('生成参数')
     if (bot.budget != null && !validBudget(bot.budget)) missing.push('调用预算')
     if (missing.length) errors.push((bot.name || bot.id) + ' 请检查' + missing.join('、'))
   }

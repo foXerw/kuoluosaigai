@@ -1,3 +1,5 @@
+import { createConversation } from './conversation.js'
+import { generationDefaults, validGeneration } from './generation.js'
 import { createPeriodGuard } from './period.js'
 import { validBudget, estimatedCost, reasonText } from './budget.js'
 // BotRunner（Task 7 / spec §8.3、§9）：单 bot 编排器——把 connection/buffer/rhythm/
@@ -47,7 +49,6 @@ const HISTORY_WINDOW_MS = 2000 // 与 useChat 同值：history-res 收集窗口
 const JOIN_RETRY_MS = 1000 // B5：join-error 重试间隔
 const JOIN_RETRY_MAX = 3 // B5：至多重试 3 次（第 4 个 join-error 停用）
 const RATE_STOP_AT = 3 // B4：连续 3 个 rate 停用亮红
-const PROMPT_WINDOW = 40 // buildMessages 上下文条数（§8.1 30~50 取中）
 
 const defaultSleep = (ms) =>
   new Promise((resolve) => {
@@ -103,6 +104,7 @@ export function createBotRunner({
   providerCurrent = () => true,
   onLateUsage,
   spending,
+  sharedBudget,
   onDiagnostic,
   onState,
   onEvent,
@@ -110,6 +112,8 @@ export function createBotRunner({
   humanize = false, // P4：拟人管道（transcript/目标长度/沉默/分段/语气/迷糊）
   humanizeRng = Math.random, // P4：独立随机流，避免扰动 rhythm 的注入 rng 序列
 }) {
+  const generation = { ...generationDefaults, ...bot.generation }
+  const conversation = createConversation({ now, name: bot.name, memory: generation.memory })
   const buffer = createContextBuffer()
   const badge = `BOT·${String(bot.name ?? '').slice(0, 12)}` // 全局约束：人格名 ≤12 截断
   // P4：few-shot 随 humanize 开关走——humanize:false 的直连消费者拿到逐字节旧 system prompt。
@@ -222,6 +226,15 @@ export function createBotRunner({
   let histWindow = null
 
   let speaking = false
+  let controller
+  let retryAfter = 0
+  function cancelGeneration() {
+    if (!speaking) return
+    pendingJob = null
+    roomEpoch++
+    controller?.abort()
+    onDiagnostic?.({ generating: false, partial: '', generatedChars: 0 })
+  }
   let pendingJob = null
   let lastSentAt = null // 终审 #5：上一条实际发送时刻——minGap 约束的是发送时刻而非命中时刻
   let roomEpoch = 0 // 切房/断线/限流/stop 递增：在途 runJob 回来发现 epoch 变了即作废（B7）
@@ -346,8 +359,8 @@ export function createBotRunner({
       return
     }
 
-    const text = typeof frame.text === 'string' ? frame.text : ''
-    const mentions = !!bot.name && text.toLowerCase().includes(String(bot.name).toLowerCase())
+    const mode = conversation.route(frame, nick)
+    const mentions = mode === 'direct'
     const fam = familySet()
     const owner = getOwnerNick ? getOwnerNick() : null
 
@@ -358,9 +371,11 @@ export function createBotRunner({
     // R12：观察侧不带 sent——回声不是本 bot 的发送，不入全局小时闸的账。
     onEvent?.('activity', { roomId: frame.roomId, family: fam.has(frame.nick) })
 
+    conversation.observe(frame)
+    if (mode === 'other') return
     const decision = rhythm.decide({
       mentions,
-      isOwner: !!owner && frame.nick === owner,
+      isOwner: mode === 'follow' || (!!owner && frame.nick === owner),
       // 终审 #4（spec §7「其他 bot ~20%」）：概率档认公开 badge——陌生 BOT· 发送者
       // 不该拿 40% 真人档。familyStreak 预算计数保持 nick-only：badge 可伪造，
       // 只降概率档不放行冷却预算，伪造者被更少理睬，符合信任模型。
@@ -372,14 +387,14 @@ export function createBotRunner({
     // 时序不变），命中后、kick 前问 gate——静默窗内非点名不开口（不调 LLM、不发送）。
     // 点名放行由 gate.allowSpeak(true) 决定（Q9 精确化；Task 3 全局闸满时点名也拦）。
     // gate 缺省 → 条件恒真，浏览器路径逐字节不变。
-    if (decision && (!gate || gate.allowSpeak(mentions))) kick({ idle: false, thinkMs: decision.thinkMs, frame })
+    if (decision && (!gate || gate.allowSpeak(mentions))) kick({ idle: false, direct: mentions, thinkMs: decision.thinkMs, frame })
   }
 
   // —— 单发言队列：speaking 布尔 + pendingJob 至多 1 ——
   function kick(job) {
-    if (paused()) return
+    if (paused() || now() < retryAfter) return
     if (speaking) {
-      if (pendingJob === null) pendingJob = job // 槽已占：新命中直接丢弃，不排多条
+      if (pendingJob === null || (job.direct && !pendingJob.direct)) pendingJob = job // 槽已占：新命中直接丢弃，不排多条
       return
     }
     void runJob(job).catch(() => {}) // 终审 #6：管道异常兜底，不产 unhandled rejection
@@ -387,6 +402,9 @@ export function createBotRunner({
 
   async function runJob(job) {
     speaking = true
+    controller = new AbortController()
+    const signal = controller.signal
+    onDiagnostic?.({ generating: true, partial: '', generatedChars: 0, fallback: false, retryAfter: null })
     const epoch = roomEpoch
     try {
       // P4 迷糊层：静默窗（quietHours / 刚上线窗）里被点名仍可回，但像没睡醒——
@@ -405,49 +423,69 @@ export function createBotRunner({
       let res
       let requestedAt
       try {
-        res = await chatCompletion({
-          onRejected: () => spending?.cancel?.(),
-          beforeRequest() {
+        const context = conversation.context({
+          roomId: connection.currentRoomId, frames: buffer.all(), self: nick,
+          focus: job.frame, idle: job.idle, chars: generation.contextChars,
+        })
+        const build = humanize ? buildTranscriptMessages : buildMessages
+        const messages = build({
+          system: systemPrompt, frames: context.frames, selfNick: nick,
+          idle: job.idle, window: context.frames.length, targetLen, drowsy,
+        })
+        if (context.hint && (humanize || context.notes || context.mode === 'follow')) {
+          // Keep quoted room material in user content, outside system instructions.
+          const last = messages.at(-1)
+          if (last.role === 'user') last.content += '\n' + context.hint
+          else messages.push({ role: 'user', content: context.hint })
+        }
+        onDiagnostic?.({ tone: context.tone, contextSize: context.frames.length, noteCount: context.notes, turnCount: context.turns })
+        let partial = ''
+        let chars = 0
+        const send = pool => chatCompletion({
+          ...generation, provider, model: bot.model, temperature: bot.temperature, messages,
+          fetchImpl, sleep, signal,
+          onDelta(delta) {
+            if (!started || epoch !== roomEpoch) return
+            chars += Array.from(delta).length
+            if (partial.length < 560) partial = Array.from(partial + delta).slice(0, 280).join('')
+            onDiagnostic?.({ partial, generatedChars: chars })
+          },
+          onRejected() {
+            spending?.cancel?.()
+            pool?.cancel()
+          },
+          beforeRequest({ fallback }) {
             if (!started || epoch !== roomEpoch || rhythm.cooldownRemaining() || !canRun()) throw new Error('Cancelled')
             if (!providerCurrent()) {
               stop(reasonText('config'), true, 'config')
               throw new Error('Provider changed')
             }
-            checkBudget()
+            if (pool?.reserve().reason) throw new Error('Shared budget paused')
+            try { checkBudget() } catch (error) {
+              pool?.cancel()
+              throw error
+            }
+            onDiagnostic?.({ fallback })
             requestedAt = now()
           },
-          provider,
-          model: bot.model,
-          temperature: bot.temperature,
-          messages: humanize
-            ? buildTranscriptMessages({
-              system: systemPrompt,
-              frames: buffer.all(),
-              selfNick: nick,
-              idle: job.idle,
-              window: PROMPT_WINDOW,
-              targetLen,
-              drowsy,
-            })
-            : buildMessages({
-              system: systemPrompt,
-              frames: buffer.all(),
-              selfNick: nick,
-              idle: job.idle,
-              window: PROMPT_WINDOW,
-            }),
-          fetchImpl,
-          sleep, // 429/5xx 重试延迟同样走注入 sleep
         })
+        res = await (sharedBudget ? sharedBudget.run(budget, send) : send(null))
       } catch (err) {
         // B8/B9 分级：auth → 立即停用亮红；其余 kind → 本次放弃、bot 继续运行
         // Q7：两类都上报观测端口（fatal 布尔区分）——静默放弃正是 24/7 daemon 的
         // 「哑巴 bot」盲区。非 LlmError 异常（含畸形输入兜底）不发事件：kind/message
         // 契约只认 LlmError，不拼其 detail/响应体/请求配置（红线 B9/A3 不许 widening）。
         if (err instanceof LlmError && err.usage) accountCompletion(err.usage)
-        if (!started) return
+        if (!started || signal.aborted || epoch !== roomEpoch) {
+          if (started && periodic && spending?.inspect().code === 'unsettled') checkPeriod(spending.inspect())
+          return
+        }
         if (err instanceof LlmError) {
           onDiagnostic?.({ lastErrorKind: err.kind, consecutiveFailures: ++failures })
+          if (failures >= 3) {
+            retryAfter = now() + Math.min(300000, 15000 * 2 ** Math.min(5, failures - 3))
+            onDiagnostic?.({ retryAfter })
+          }
           const isFatal = err.kind === 'auth'
           onEvent?.('error', { kind: err.kind, message: redact(err.message), fatal: isFatal })
           if (isFatal) stop('TOKEN 失效', true, 'auth')
@@ -504,6 +542,7 @@ export function createBotRunner({
         if (!connection.send({ type: 'message', roomId, requestId: receipt, text, badge })) return // 非 open 静默放弃
 
         // —— 每段发送成功各自记账 ——
+        if (i === 0) conversation.replied(job.frame)
         lastSentAt = now() // 终审 #5：排队轰炸防御的锚点
         synthSeq += 1
         const local = {
@@ -532,12 +571,14 @@ export function createBotRunner({
         onEvent?.('activity', { roomId: connection.currentRoomId, family: true, sent: true })
       }
     } finally {
+      controller = null
+      if (started) onDiagnostic?.({ generating: false, partial: '', generatedChars: 0 })
       speaking = false
       const next = pendingJob
       pendingJob = null
       // 终审 #5：spec §7 最小间隔约束实际发送时刻——距上条发送 < minGapMs 时
       // 直接丢弃排队 job（风暴场景下 think+LLM 只要 3~5s，立即消费会击穿 8s 底线）
-      if (next && started && !paused() && (lastSentAt === null || now() - lastSentAt >= RHYTHM_DEFAULTS.minGapMs)) {
+      if (next && started && now() >= retryAfter && !paused() && (lastSentAt === null || now() - lastSentAt >= RHYTHM_DEFAULTS.minGapMs)) {
         void runJob(next).catch(() => {}) // 串行消费 pending；停机/间隔未足后丢弃。终审 #6 兜底异常
       }
     }
@@ -582,6 +623,7 @@ export function createBotRunner({
       case 'rate':
         if (!joined) return handleJoinError({ reason: 'rate' })
         settleEcho(frame, true)
+        cancelGeneration()
         roomEpoch++ // Cancel queued work, thinking, retries and unsent segments.
         pendingJob = null
         rhythm.penalize()
@@ -612,6 +654,7 @@ export function createBotRunner({
     if (next === 'closed') {
       joined = false
       selfId = null
+      cancelGeneration()
       roomEpoch++
       pendingJob = null
       clearAdmission()
@@ -627,6 +670,7 @@ export function createBotRunner({
     if (started) return
     // 配置校验归 runner（llm 对缺失配置会拼垃圾 URL 静默请求）：缺件直接 error 不连接
     const missing = []
+    if (!validGeneration(generation)) missing.push('generation')
     if (!provider || typeof provider.baseUrl !== 'string' || !provider.baseUrl.trim()) missing.push('baseUrl')
     if (!provider || typeof provider.apiKey !== 'string' || !provider.apiKey.trim()) missing.push('apiKey')
     if (typeof bot.model !== 'string' || !bot.model.trim()) missing.push('model')
@@ -682,6 +726,8 @@ export function createBotRunner({
     clearAdmission()
     roomEpoch += 1 // 在途 runJob 回来即作废
     pendingJob = null
+    cancelGeneration()
+    conversation.clear()
     clearJoinRetry()
     closeHistoryWindow()
     errorText = isFatal ? redact(reason) : null
@@ -694,6 +740,7 @@ export function createBotRunner({
   function switchRoom(roomId) {
     if (!started || !connection) return
     if (typeof roomId !== 'string' || roomId === '') return
+    cancelGeneration()
     roomEpoch += 1 // B7：在途响应即刻作废
     joined = false
     joinErrors = 0
@@ -709,7 +756,11 @@ export function createBotRunner({
   }
 
   function clearBuffer() {
+    cancelGeneration()
+    conversation.clear()
+    closeHistoryWindow()
     buffer.clear()
+    onDiagnostic?.({ noteCount: 0, turnCount: 0, contextSize: 0 })
     rev += 1
     patch({ rev })
   }
@@ -772,6 +823,7 @@ export function createBotRunner({
     stop: (reason) => stop(reason, false),
     switchRoom,
     clearBuffer,
+    cancelGeneration,
     getBuffer: () => buffer.all(),
     pokeIdle,
     idleEligible,

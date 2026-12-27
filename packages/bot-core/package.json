@@ -1,6 +1,6 @@
 {
   "name": "kuoluosaigai-bot-core",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Host-agnostic bot core shared by the kuoluosaigai browser BOT DECK and the saigai-bot daemon.",
   "license": "UNLICENSED",
   "type": "module",

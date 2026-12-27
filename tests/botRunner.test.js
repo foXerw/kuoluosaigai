@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createBotRunner } from 'kuoluosaigai-bot-core'
+import { createSharedBudget } from '../packages/bot-core/sharedBudget.js'
 import { createSpending } from '../packages/bot-core/spending.js'
 import { IDLE_KICK, MAX_TEXT, SYSTEM_TEMPLATE } from 'kuoluosaigai-bot-core'
 
@@ -114,6 +115,7 @@ function makeRunner(opts = {}) {
     canRun: opts.canRun,
     canResume: opts.canResume,
     providerCurrent: opts.providerCurrent,
+    sharedBudget: opts.sharedBudget,
     spending: opts.spending,
     onLateUsage: opts.onLateUsage,
     onDiagnostic: opts.onDiagnostic,
@@ -158,7 +160,7 @@ describe('createBotRunner', () => {
     let time = 0
     const spending = createSpending(storage, 'b1', budget, () => time)
     const ctx = makeRunner({
-      bot: { budget }, spending, sleepMode: 'auto', rng: always(0),
+      bot: { budget, generation: overrides.generation }, spending, sleepMode: 'auto', rng: always(0),
       onDiagnostic: patch => Object.assign(diagnostics, patch),
       fetchImpl: vi.fn(async () => llmOk('好', { prompt_tokens: 1000, completion_tokens: 1000 })),
       ...overrides,
@@ -171,6 +173,48 @@ describe('createBotRunner', () => {
     }
     return { ...ctx, advance, ask, spending, storage, diagnostics }
   }
+
+  it('honors explicit addressees, cancels the pending turn and discards a late completion', async () => {
+    const late = deferred()
+    const fetchImpl = vi.fn().mockReturnValueOnce(late.promise).mockResolvedValue(llmOk('重新开始'))
+    const diagnostics = {}
+    const ctx = makeRunner({ fetchImpl, sleepMode: 'auto', rng: always(0),
+      onDiagnostic: patch => Object.assign(diagnostics, patch) })
+    const socket = land(ctx)
+    socket.emit(msgFrame({ text: '@Other 你见过 Nova 吗' }))
+    await flush()
+    expect(fetchImpl).not.toHaveBeenCalled()
+    socket.emit(msgFrame({ text: '@Nova 请过来' }))
+    await flush()
+    expect(diagnostics.generating).toBe(true)
+    socket.emit(msgFrame({ text: '@Nova 还有我' }))
+    ctx.runner.cancelGeneration()
+    expect(fetchImpl.mock.calls[0][1].signal.aborted).toBe(true)
+    late.resolve(llmOk('迟到的回复'))
+    await flush()
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(diagnostics.generating).toBe(false)
+    expect(framesOf(socket).filter(f => f.type === 'message')).toHaveLength(0)
+    ctx.setT(60000)
+    socket.emit(msgFrame({ text: '@Nova 再来' }))
+    await flush()
+    expect(framesOf(socket).filter(f => f.type === 'message')).toHaveLength(1)
+  })
+
+  it('debites shared and personal ledgers once after falling back from a rejected model', async () => {
+    let row
+    const storage = { readSpending: () => row, writeSpending: (_, v) => { row = v } }
+    const pool = createSharedBudget({ storage, now: () => 0, settings: () => ({ dailyLimit: 0.01, input: 1, output: 1 }) })
+    const ctx = metered({}, { sharedBudget: pool, generation: { fallbackModel: 'backup' } })
+    ctx.fetchImpl.mockResolvedValueOnce(httpError(429))
+    const socket = land(ctx)
+    await ctx.ask(socket)
+    expect(JSON.parse(ctx.fetchImpl.mock.calls[1][1].body).model).toBe('backup')
+    expect(pool.inspect()).toMatchObject({ today: 0.01, code: 'daily' })
+    expect(ctx.spending.inspect().totals.today).toBe(0.01)
+    await ctx.ask(socket)
+    expect(ctx.fetchImpl).toHaveBeenCalledTimes(2)
+  })
 
   it.each(['dailyLimit', 'monthlyLimit'])('blocks request eleven at exactly 10 × 0.01 for %s', async field => {
     const ctx = metered({ dailyLimit: 1, [field]: 0.1 })

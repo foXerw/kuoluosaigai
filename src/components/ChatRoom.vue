@@ -28,7 +28,8 @@
           <span class="chat__time">{{ fmt(m.ts) }}</span>
           <template v-if="m.type === 'message'">
             <span v-if="m.badge" class="chat__badge">{{ m.badge }}</span>
-            <span class="chat__nick">{{ m.nick }}</span>
+            <button type="button" class="chat__nick" :aria-label="'回复 ' + m.nick"
+              title="点击昵称回复" @mousedown.prevent @click="address(m.nick)">{{ m.nick }}</button>
             <span class="chat__body"> &gt; {{ m.text }}</span>
           </template>
           <span v-else class="chat__sys">{{ sysText(m) }}</span>
@@ -66,7 +67,7 @@
       <form class="chat__input" @submit.prevent="!composing && onSubmit()">
         <span class="chat__prompt">&gt;</span>
         <input
-          v-model="draft"
+          ref="fieldEl" v-model="draft"
           aria-label="聊天消息"
           enterkeyhint="send"
           @compositionstart="composing = true"
@@ -186,6 +187,14 @@ export default {
       onReceipt: frame => composer.settle(frame),
     })
     const composer = useComposer(chat)
+    const fieldEl = ref(null)
+    function address(nick) {
+      if (!chat.canSend.value || composing.value || !/^ANON-[A-Z0-9]{4}$/.test(nick)) return
+      // Keep the draft. A different target replaces only the leading mention.
+      const body = composer.draft.value.replace(/^@ANON-[A-Z0-9]{4}\s+/, '')
+      composer.draft.value = '@' + nick + ' ' + body
+      nextTick(() => fieldEl.value?.focus())
+    }
     const topic = computed(() => channelByRoomId(chat.currentRoom.value)?.hint)
     const alone = computed(() => chat.canSend.value && chat.online.value - chat.botsHere.value === 1 &&
       PUBLIC_ROOM_IDS.includes(chat.currentRoom.value))
@@ -350,7 +359,7 @@ export default {
       joinNotice: chat.joinNotice,
       cache: chat.cache, // 集成测试校验用（removeRoom 后 cache.get 为空）；模板不消费
       ...composer,
-      unreadBelow, composing,
+      unreadBelow, composing, fieldEl, address,
       alone,
       activeChannel,
       listEl,
@@ -467,8 +476,15 @@ export default {
   opacity: 0.85;
 }
 .chat__nick {
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  border: 0;
+  padding: 0;
   color: #7cfc7c;
 }
+.chat__nick:hover, .chat__nick:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
+@media (pointer: coarse) { .chat__nick { min-height: 32px; } }
 .chat__sys {
   opacity: 0.5;
   font-style: italic;

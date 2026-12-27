@@ -125,7 +125,7 @@ export function createFileStateStore({ dir, fileName = 'state.json' }) {
   const tmpPath = filePath + '.tmp'
   // Usage survives a restart or bot deletion. No credentials or prompts.
   function spendingFile(id) {
-    if (!/^[a-z0-9-]{1,32}$/.test(id)) throw new Error('Invalid bot id')
+    if (!(id === '_shared' || /^[a-z0-9-]{1,32}$/.test(id))) throw new Error('Invalid bot id')
     return filePath + '.' + id + '.usage.json'
   }
   function readSpending(id) {

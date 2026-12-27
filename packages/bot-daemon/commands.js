@@ -21,6 +21,7 @@ export const REMOTE_COMMANDS = [
   'bot.stop',
   'bot.switchRoom',
   'buffer.clear',
+  'bot.cancel',
 ]
 
 const ok = () => ({ ok: true, err: null })
@@ -84,6 +85,7 @@ export function buildDevState({ snapshot, provider, configBots } = {}) {
   })
   return {
     bots,
+    ...(snapshot?.meta?.shared ? { shared: snapshot.meta.shared } : {}),
     providers: [{
       id: DAEMON_PROVIDER_ID,
       name: DAEMON_PROVIDER_ID,
@@ -211,6 +213,11 @@ export function createCommandHandler({ deck, runtime, getConfig }) {
             if (a.confirmUnbudgeted !== true) return fail('此机器人未设置费用上限，请确认后启动')
           }
           Promise.resolve(deck.startBot(a.id)).catch(() => {})
+          return ok()
+        }
+        case 'bot.cancel': {
+          if (!validId(a.id) || !findBot(a.id)) return fail('bad args')
+          deck.cancelGeneration(a.id)
           return ok()
         }
         case 'bot.stop': {

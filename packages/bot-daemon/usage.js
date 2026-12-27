@@ -28,7 +28,7 @@ export function usageCommand(rest, d, defaultDir) {
   const id = args.shift()
   const dir = flags.get('--data-dir') || defaultDir
   const confirm = flags.get('--confirm')
-  if (!id || !/^[a-z0-9-]{1,32}$/.test(id) || (confirm && !args.length)) {
+  if (!id || !(id === '_shared' || /^[a-z0-9-]{1,32}$/.test(id)) || (confirm && !args.length)) {
     d.printErr('需要有效的机器人 ID 和明确的核对操作')
     return 2
   }

@@ -22,6 +22,10 @@ function mergeDeck(base, local, disk, conflict) {
     conflict()
     return null
   }
+  if (!equal(base.sharedBudget, local.sharedBudget)) {
+    if (!equal(base.sharedBudget, disk.sharedBudget) && !equal(local.sharedBudget, disk.sharedBudget)) conflict()
+    else disk.sharedBudget = local.sharedBudget
+  }
   const lifetime = new Map(Object.entries(disk.lifetime || {}))
   const localProviders = indexed(local.providers)
   for (const key of ['providers', 'bots']) {
@@ -126,6 +130,8 @@ export function createDeckStorage(storage, setFlag, locks) {
 
   return {
     memoryOnly: storage.memoryOnly,
+    sharedUnavailable: !locks?.request || !!storage.memoryOnly,
+    withSharedLock: task => locks?.request ? locks.request(CONFIG_KEY + ':pool', task) : task(),
     readSpending(id) {
       const raw = storage.getItem('kuoluosaigai:usage:v1:' + id)
       if (raw == null) return null
@@ -146,11 +152,12 @@ export function createDeckStorage(storage, setFlag, locks) {
     },
     whenSaved: () => saving,
     canExport() {
-      return current(disk => sameRows(baseline.bots, disk.bots, sameBot) &&
+      return current(disk => equal(baseline.sharedBudget, disk.sharedBudget) && sameRows(baseline.bots, disk.bots, sameBot) &&
         sameRows(baseline.providers, disk.providers, equal)) || conflict()
     },
     isPresent(id) {
       return current(disk => {
+        if (!equal(baseline.sharedBudget, disk.sharedBudget)) return false
         const bot = baseline.bots.find(b => b.id === id)
         if (!bot || !disk.bots.some(b => b.id === id && b.providerId === bot.providerId)) return false
         const match = p => p.id === bot.providerId
@@ -162,6 +169,7 @@ export function createDeckStorage(storage, setFlag, locks) {
     canStart(id) {
       if (pending) return false
       return current(disk => {
+        if (!equal(baseline.sharedBudget, disk.sharedBudget)) return false
         const bot = baseline.bots.find(b => b.id === id)
         const provider = p => p.id === bot.providerId
         return !!bot && sameBot(bot, disk.bots.find(b => b.id === id)) &&

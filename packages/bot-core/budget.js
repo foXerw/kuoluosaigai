@@ -1,3 +1,4 @@
+import { sameGeneration } from './generation.js'
 import { RHYTHM_DEFAULTS } from './rhythm.js'
 import { amount, charge, units } from './money.js'
 
@@ -53,9 +54,10 @@ export function periodAmounts(spending, now = Date.now()) {
   }
 }
 
-export function restartState({ rt, budget, hourlyBudget, providerId, model }) {
+export function restartState({ rt, budget, hourlyBudget, providerId, model, generation }) {
   const providerPending = !!rt.providerChanged ||
-    ('activeProviderId' in rt && (rt.activeProviderId !== providerId || rt.activeModel !== model))
+    ('activeProviderId' in rt && (rt.activeProviderId !== providerId || rt.activeModel !== model ||
+      !sameGeneration(rt.activeGeneration, generation)))
   const pending = ('activeHourlyCap' in rt && rt.activeHourlyCap !== (hourlyBudget ?? RHYTHM_DEFAULTS.hourlyCap)) ||
     ('activeBudget' in rt && !sameBudget(rt.activeBudget, budget))
   return { providerPending, pending }
@@ -80,6 +82,13 @@ export function budgetStatus(bot, now = Date.now()) {
     lastLatencyMs: Number.isFinite(rt.lastLatencyMs) ? rt.lastLatencyMs : null,
     lastSuccessAt: Number.isFinite(rt.lastSuccessAt) ? rt.lastSuccessAt : null,
     consecutiveFailures: Number.isSafeInteger(rt.consecutiveFailures) ? rt.consecutiveFailures : 0,
+    generating: !!rt.generating,
+    generatedChars: rt.generatedChars ?? 0,
+    fallback: !!rt.fallback,
+    retryAfter: rt.retryAfter || null,
+    contextSize: rt.contextSize ?? 0,
+    noteCount: rt.noteCount ?? 0,
+    turnCount: rt.turnCount ?? 0,
     ...restartState(bot),
   }
 }

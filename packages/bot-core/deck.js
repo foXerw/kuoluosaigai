@@ -42,6 +42,7 @@
 
 import { createIdleScheduler, RHYTHM_DEFAULTS } from './rhythm.js'
 import { createSpending } from './spending.js'
+import { createSharedBudget, validSharedBudget } from './sharedBudget.js'
 import { restartState } from './budget.js'
 import { createBotRunner } from './runner.js'
 import { createGate, createHourAccountor, parseClock } from './schedule.js'
@@ -70,7 +71,7 @@ const LIFETIME_PERSIST_MS = 10000 // lifetime 增量持久化节流窗口
 // params.hourlyCap）。缺省=不限配=RHYTHM_DEFAULTS.hourlyCap 30；0=合法语义「点名外一条不发」。
 // ⚠️ R17 陷阱：pick 把「未配」映射成 null——normalizeCfg 因此对未配**不设键**，null 也按
 // 未配处理（Number(null)===0 的 JS 隐式转换会把「缺省 30」错变成「永不发言」）。
-const BOT_CFG_KEYS = ['id', 'name', 'persona', 'chattiness', 'providerId', 'model', 'temperature', 'rawPrompt', 'roomId', 'nick', 'hourlyBudget', 'budget']
+const BOT_CFG_KEYS = ['id', 'name', 'persona', 'chattiness', 'providerId', 'model', 'temperature', 'rawPrompt', 'roomId', 'nick', 'hourlyBudget', 'budget', 'generation']
 const PROVIDER_KEYS = ['id', 'name', 'baseUrl', 'apiKey']
 const RT_MERGE_KEYS = ['status', 'error', 'nick', 'roomId', 'hourCount', 'rev']
 
@@ -153,6 +154,7 @@ export function createDeck({
   rng = Math.random,
   now = Date.now,
   schedule,
+  sharedBudget = null,
   humanize = true, // P4：真实宿主（浏览器 BOT DECK / daemon）默认开启
   deps = {},
 } = {}) {
@@ -223,7 +225,21 @@ export function createDeck({
   let botSeq = 0
   let provSeq = 0
 
+  const pool = createSharedBudget({
+    storage, now, settings: () => store.sharedBudget,
+    changed: () => store.refreshSharedBudget(),
+  })
   const store = reactiveImpl({
+    sharedBudget,
+    sharedStatus: null,
+    refreshSharedBudget() { store.sharedStatus = pool.inspect() },
+    setSharedBudget(value) {
+      if (value !== null && !validSharedBudget(value)) return false
+      store.sharedBudget = value ? { ...value } : null
+      store.refreshSharedBudget()
+      persist()
+      return true
+    },
     providers: [],
     bots: [], // 每项 = reactive({ ...cfg, rt: {...}, bufferFrames() })
     lifetime: {}, // botId → {promptTokens, completionTokens}（跨重启累计）
@@ -414,6 +430,9 @@ export function createDeck({
       rt.providerChanged = false
       rt.activeProviderId = item.providerId
       rt.activeModel = item.model
+      rt.activeGeneration = { ...item.generation }
+      Object.assign(rt, { generating: false, generatedChars: 0, partial: '', fallback: false,
+        retryAfter: null, contextSize: 0, noteCount: 0, turnCount: 0 })
       rt.activeBudget = item.budget ? { ...item.budget } : null
       rt.activeHourlyCap = item.hourlyBudget ?? RHYTHM_DEFAULTS.hourlyCap
       rt.attempts = 0
@@ -457,6 +476,9 @@ export function createDeck({
       return true
     },
 
+    cancelGeneration(id) {
+      runners.get(id)?.cancelGeneration?.()
+    },
     clearBotBuffer(id) {
       const r = runners.get(id)
       if (r) r.clearBuffer()
@@ -588,6 +610,7 @@ export function createDeck({
     // R24：hourlyBudget 语义=「配了才存在」。缺失/非有限（含 null——persist 对未配写盘的
     // 形状，见 pick 的 undefined→null；Number(null) 是 0，绝不许走 Number 强转）→
     // **不设键**，与显式 0（「点名外一条不发」）区分开；runner 按 Number.isFinite 分流。
+    if (c.generation != null) cfg.generation = c.generation
     if (c.budget != null) cfg.budget = c.budget
     if (Number.isFinite(c.hourlyBudget)) cfg.hourlyBudget = c.hourlyBudget
     return cfg
@@ -609,7 +632,9 @@ export function createDeck({
   }
 
   function loadInto() {
+    store.sharedBudget = sharedBudget
     readStoredDeck()
+    store.refreshSharedBudget()
     storage.remember?.(JSON.parse(serialize()))
   }
 
@@ -646,6 +671,7 @@ export function createDeck({
     resetState()
     // 终审 #2：载荷内重复 id 去重保首个（历史污染数据防御——重复 id 会让
     // findBot 恒中第一个、runners/lease 同键互踩、UI 删不净）
+    if (storage.isPresent && parsed.sharedBudget != null) store.sharedBudget = parsed.sharedBudget
     const seenProvider = new Set()
     for (const p of parsed.providers) {
       if (p && typeof p === 'object' && typeof p.id === 'string' && !seenProvider.has(p.id)) {
@@ -685,6 +711,7 @@ export function createDeck({
   function serialize() {
     const payload = {
       version: SCHEMA_VERSION,
+      ...(store.sharedBudget != null && storage.isPresent ? { sharedBudget: store.sharedBudget } : {}),
       providers: store.providers.map((p) => pick(p, PROVIDER_KEYS)),
       bots: store.bots.map((b) => pick(b, BOT_CFG_KEYS)), // 剥 rt 与方法
       lifetime: {},
@@ -732,8 +759,12 @@ export function createDeck({
         const { pending, providerPending } = restartState(item)
         return !pending && !providerPending && (!storage.canStart || storage.canStart(item.id))
       },
+      sharedBudget: pool,
       spending: storage.readSpending ? createSpending(storage, item.id, budget, now) : null,
-      onDiagnostic: patch => Object.assign(item.rt, patch),
+      onDiagnostic: patch => {
+        Object.assign(item.rt, patch)
+        if (patch.generating !== undefined || patch.fallback === true) deps.onGeneration?.()
+      },
       // 一个 runner 对应一次启动。迟到响应不再向当前会话发布状态。
       onLateUsage: ({ promptTokens, completionTokens }) => {
         if (!disposed && findBot(item.id) === item) addLifetime(item.id, promptTokens, completionTokens)

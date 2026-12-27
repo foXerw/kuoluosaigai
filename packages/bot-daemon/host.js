@@ -148,6 +148,7 @@ function deckBotCfg(bot, model) {
   }
   if (isNonEmptyString(model)) cfg.model = model
   if (bot.rawPrompt !== undefined) cfg.rawPrompt = bot.rawPrompt
+  if (bot.generation) cfg.generation = { ...bot.generation }
   if (bot.budget) cfg.budget = { ...bot.budget }
   if (bot.hourlyBudget !== undefined) cfg.hourlyBudget = bot.hourlyBudget
   return cfg
@@ -257,7 +258,11 @@ export function createDaemonHost({
       getOwnerNick: () => (isNonEmptyString(current.ownerNick) ? current.ownerNick : null), // Q11，活引用：converge 后即新值
       wsUrl: current.serverUrl,
       now,
-      deps: { WebSocketImpl, sleep, onEvent: emitToLogger, createRunner },
+      sharedBudget: current.sharedBudget,
+      deps: { WebSocketImpl, sleep, onEvent: emitToLogger, createRunner,
+        onGeneration() {
+          try { pushState() } catch { safeLog('warn', '生成状态推送失败') }
+        } },
     }
     // Step 3 钉死：limits 未配置就**不传** schedule——不是传空对象（传了就会建 gate，
     // Task 2 的「缺省零变化」承诺要在 daemon 侧也成立）。
@@ -407,6 +412,9 @@ export function createDaemonHost({
   async function converge(nextCfg) {
     if (!deck) throw new Error('daemon host：converge() 必须在 boot() 之后')
     const diff = diffConfigs(current, nextCfg)
+    if (JSON.stringify(current.sharedBudget) !== JSON.stringify(nextCfg.sharedBudget)) {
+      deck.setSharedBudget(nextCfg.sharedBudget ?? null)
+    }
     const prevProv = current.provider || {}
     const nextProv = nextCfg.provider || {}
     const modelChanged = diff.providerChanged && prevProv.model !== nextProv.model
@@ -533,6 +541,7 @@ export function createDaemonHost({
     const bots = []
     let globalHourCount = null
     if (deck) {
+      if (deck.sharedBudget) deck.refreshSharedBudget()
       globalHourCount = deck.globalHourCount // 属性不是方法（未配置=null，惰性结算由 core 管）
       const orphans = store.readOrphans()
       for (const b of deck.bots) {
@@ -572,6 +581,7 @@ export function createDaemonHost({
         name: current.name,
         uptimeMs: bootedAt === null ? 0 : Math.max(0, now() - bootedAt),
         globalHourCount,
+        ...(deck?.sharedStatus ? { shared: deck.sharedStatus } : {}),
         generatedAt: now(), // Task 10 的「数据为 N 秒前」口径原料
         // R27 捆绑②/R26：pending 进程重启的粘滞位——Task 10 的 status 唯一能看见它的面。
         // converge 置位后不会被后续 converge 洗掉，只随新 host（进程重启语义）归零。

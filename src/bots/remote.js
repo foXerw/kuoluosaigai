@@ -138,6 +138,7 @@ export function createRemoteStore({
       }
       case 'dev-state':
         if (frame.deviceId && frame.deviceId !== activeDeviceId) return
+        store.sharedStatus = frame.state?.shared || null
         store.bots = Array.isArray(frame.state && frame.state.bots) ? frame.state.bots : []
         store.providers = Array.isArray(frame.state && frame.state.providers) ? frame.state.providers : []
         break
@@ -194,6 +195,7 @@ export function createRemoteStore({
     }
     store.online = false
     // 切设备/断线/撤销后不得残留上一台设备的 bot/会话视图。
+    store.sharedStatus = null
     store.bots = []
     store.providers = []
     store.sessions = []
@@ -374,6 +376,7 @@ export function createRemoteStore({
     selectedId: installed.length ? installed[0].deviceId : null,
     status: wsUrl ? 'idle' : 'offline',
     online: false,
+    sharedStatus: null,
     bots: [],
     providers: [],
     sessions: [],
@@ -414,6 +417,7 @@ export function createRemoteStore({
     addBot: (cfg) => command('bot.add', cfg),
     removeBot: (id) => command('bot.remove', { id }),
     switchRoom: (id, room) => command('bot.switchRoom', { id, room }),
+    cancelGeneration: (id) => command('bot.cancel', { id }),
     clearBuffer: (id) => command('buffer.clear', { id }),
     dispose() {
       teardown('disposed')

@@ -391,3 +391,19 @@ it('validates the remote default and rejects a malformed mandatory budget policy
   expect(validateConfig({ ...raw, requireRemoteBudget: 'false' }).ok).toBe(false)
   expect(validateConfig({ ...raw, remoteBotBudget: { ...remoteBotBudget, limit: 0 } }).ok).toBe(false)
 })
+
+it('validates generation limits and keeps one device-wide spending policy', () => {
+  const config = minimalRaw()
+  config.sharedBudget = { monthlyLimit: 15, input: 1, output: 6 }
+  config.bots[0].generation = { protocol: 'responses', stream: true, maxTokens: 350, memory: false }
+  expect(validateConfig(config).cfg).toMatchObject(config)
+  for (const generation of [{ protocol: 'auto' }, { maxTokens: 8193 }, { contextChars: 511 },
+    { fallbackModel: ' ' }, { stream: 1 }, { memory: null }, { apiKey: 'do-not-log' }]) {
+    const result = validateConfig({ ...config, bots: [{ ...config.bots[0], generation }] })
+    expect(result.ok).toBe(false)
+    expect(JSON.stringify(result.errors)).not.toContain('do-not-log')
+  }
+  for (const sharedBudget of [{}, { dailyLimit: 1, input: 2 }, { ...config.sharedBudget, monthlyLimit: -1 }]) {
+    expect(validateConfig({ ...config, sharedBudget }).ok).toBe(false)
+  }
+})

@@ -31,7 +31,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { botFieldErrors, validBudget, MAX_BOTS, parseClock, DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE } from 'kuoluosaigai-bot-core'
+import { botFieldErrors, validGeneration, validSharedBudget, validBudget, MAX_BOTS, parseClock, DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE } from 'kuoluosaigai-bot-core'
 
 // 再导出：MAX_BOTS 唯一来源是 core，daemon 各处（含测试）从这里取，不得抄字面量。
 export { MAX_BOTS }
@@ -44,11 +44,11 @@ const BOT_ID_RE = /^[a-z0-9-]{1,32}$/ // Q3：id 必填且稳定，改名=变更
 // 私房固定 6 位；四个公共房是 5–8 位（amber/magenta/setsubun/nebula）。R15：仅形状。
 
 
-const TOP_KEYS = ['name', 'serverUrl', 'provider', 'limits', 'ownerNick', 'bots', 'remoteBotBudget', 'requireRemoteBudget']
+const TOP_KEYS = ['name', 'serverUrl', 'provider', 'limits', 'ownerNick', 'bots', 'remoteBotBudget', 'requireRemoteBudget', 'sharedBudget']
 const PROVIDER_KEYS = ['baseUrl', 'apiKey', 'model']
 const LIMITS_KEYS = ['globalHourlyMessages', 'quietHours', 'startupQuietMs']
 const QUIET_HOURS_KEYS = ['from', 'to']
-const BOT_KEYS = ['id', 'name', 'persona', 'room', 'chattiness', 'temperature', 'hourlyBudget', 'rawPrompt', 'budget']
+const BOT_KEYS = ['id', 'name', 'persona', 'room', 'chattiness', 'temperature', 'hourlyBudget', 'rawPrompt', 'budget', 'generation']
 
 /**
  * loadConfig 的类型化失败。kind 二选一：
@@ -280,6 +280,10 @@ export function validateConfig(raw) {
         }
       }
       const bot = { id: b.id, name: b.name, persona: b.persona, room: b.room, chattiness, temperature }
+      if (b.generation !== undefined) {
+        if (!validGeneration(b.generation)) errors.push(at + '.generation: 接口或生成参数无效')
+        else bot.generation = { ...b.generation }
+      }
       if (b.budget !== undefined) {
         if (!validBudget(b.budget)) errors.push(at + '.budget: 需提供正数 limit、每百万 input/output 单价和正整数 requests，选填 dailyLimit、monthlyLimit 必须为正数，autoResume 仅在设置周期额度时可启用')
         else bot.budget = { ...b.budget }
@@ -290,6 +294,9 @@ export function validateConfig(raw) {
     })
   }
 
+  if ('sharedBudget' in raw && !validSharedBudget(raw.sharedBudget)) {
+    errors.push('sharedBudget: 请配置有效的默认单价和每日或每月费用上限')
+  }
   if ('remoteBotBudget' in raw && (!isPlainObject(raw.remoteBotBudget) || !validBudget(raw.remoteBotBudget))) {
     errors.push('remoteBotBudget: 远程新增机器人的默认预算无效，请检查单价、请求数与金额上限')
   }
@@ -299,6 +306,7 @@ export function validateConfig(raw) {
   if (errors.length > 0) return { ok: false, errors, cfg: null }
 
   const cfg = { name: raw.name, serverUrl, provider, bots }
+  if (raw.sharedBudget) cfg.sharedBudget = { ...raw.sharedBudget }
   if (raw.remoteBotBudget) cfg.remoteBotBudget = { ...raw.remoteBotBudget }
   if (raw.requireRemoteBudget) cfg.requireRemoteBudget = true
   if (limits !== null && Object.keys(limits).length > 0) cfg.limits = limits

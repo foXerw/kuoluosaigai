@@ -17,7 +17,7 @@
 // bot 参与比较的字段（cfg 形状归 Task 4 validateConfig：除 id/name/persona/room/
 // chattiness/temperature 恒在场外，hourlyBudget/rawPrompt 是"未配=键不存在"的可选字段，
 // 缺省≠0（R24），所以「未配↔配置」的往返也必须算变更）。
-const BOT_COMPARE_KEYS = ['name', 'persona', 'room', 'chattiness', 'temperature', 'hourlyBudget', 'budget', 'rawPrompt']
+const BOT_COMPARE_KEYS = ['name', 'persona', 'room', 'chattiness', 'temperature', 'hourlyBudget', 'budget', 'rawPrompt', 'generation']
 
 function botsById(c) {
   const m = new Map()
@@ -62,7 +62,7 @@ function botDiffers(prevBot, nextBot) {
 export function changedBotFields(prevBot, nextBot) {
   const keys = []
   for (const k of BOT_COMPARE_KEYS) {
-    if (k === 'budget' ? !configEqual(prevBot[k], nextBot[k]) : prevBot[k] !== nextBot[k]) keys.push(k)
+    if (['budget', 'generation'].includes(k) ? !configEqual(prevBot[k], nextBot[k]) : prevBot[k] !== nextBot[k]) keys.push(k)
   }
   return keys
 }

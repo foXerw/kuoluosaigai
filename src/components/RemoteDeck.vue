@@ -66,6 +66,7 @@
         API key 永不进中继——这里只能看到 {{ keyHintLabel }}，换 key 需在 daemon 本机操作。
       </p>
 
+      <SharedBudget :store="store" />
       <div :class="{ 'remote__cards--off': !controlsEnabled }" :title="controlsEnabled ? '' : 'daemon 不在线，操作不可用'">
         <BotCard
           v-for="bot in mappedBots"
@@ -75,6 +76,7 @@
           :show-watch="false"
           @start="act(store.startBot(bot.id))"
           @start-unbudgeted="act(store.startBot(bot.id, true))"
+          @cancel-generation="act(store.cancelGeneration(bot.id))"
           @stop="act(store.stopBot(bot.id))"
           @switch-room="(rid) => act(store.switchRoom(bot.id, rid))"
           @clear-buffer="act(store.clearBuffer(bot.id))"
@@ -99,12 +101,13 @@
 
 <script>
 import BotCard from './BotCard.vue'
+import SharedBudget from './SharedBudget.vue'
 
 const UPDATE_KEYS = ['name', 'persona', 'chattiness', 'temperature', 'model']
 
 export default {
   name: 'RemoteDeck',
-  components: { BotCard },
+  components: { BotCard, SharedBudget },
   props: {
     store: { type: Object, required: true },
   },
@@ -157,6 +160,13 @@ export default {
           providerPending: b.limits?.providerPending,
           unbudgeted: b.limits?.unbudgeted,
           attempts: b.limits?.attempts,
+          generating: b.limits?.generating,
+          generatedChars: b.limits?.generatedChars,
+          retryAfter: b.limits?.retryAfter,
+          fallback: b.limits?.fallback,
+          contextSize: b.limits?.contextSize,
+          noteCount: b.limits?.noteCount,
+          turnCount: b.limits?.turnCount,
           spending: b.limits?.spending,
           spendingError: b.limits?.spendingError,
           lastErrorKind: b.limits?.lastErrorKind,
