@@ -77,6 +77,80 @@ describe('ChatRoom', () => {
     return w
   }
 
+  it('keeps suggestions after talking, refreshes on visibility and expires stale counts', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    const requests = () => framesOf(s).filter(f => f.type === 'counts').length
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get')
+    try {
+      s.emit({ type: 'joined', roomId: 'setsubun', online: 1 })
+      await w.vm.$nextTick()
+      s.emit({ type: 'message', roomId: 'setsubun', id: 'first', text: 'hello', ts: 1 })
+      s.emit({ type: 'counts', counts: { nebula: 1 }, bots: { nebula: 1 } })
+      await w.vm.$nextTick()
+      expect(w.get('.chat__alone').text()).toContain('1 BOT')
+      await vi.advanceTimersByTimeAsync(15000)
+      expect(requests()).toBe(2)
+      await vi.advanceTimersByTimeAsync(15000)
+      expect(w.get('.chat__alone').text()).not.toContain('NEBULA')
+      hidden.mockReturnValue(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(requests()).toBe(3)
+      hidden.mockReturnValue(false)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await w.vm.$nextTick()
+      expect(requests()).toBe(4)
+      s.emit({ type: 'joined', roomId: 'abc123', online: 1 })
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(w.find('.chat__alone').exists()).toBe(false)
+      expect(requests()).toBe(4)
+    } finally {
+      hidden.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('prefers a channel with other connections and keeps bot disclosure before speech', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    s.emit({ type: 'joined', roomId: 'amber', online: 1 })
+    s.emit({ type: 'counts', counts: { nebula: 4, magenta: 1 }, bots: { nebula: 4 } })
+    await w.vm.$nextTick()
+    expect(w.get('.chat__alone').text()).toContain('MAGENTA')
+    await w.get('.chat__btn--rooms').trigger('click')
+    expect(w.get('.drawer').text()).toContain('4 BOT')
+    s.emit({ type: 'presence', roomId: 'amber', online: 2, bots: 1 })
+    await w.vm.$nextTick()
+    expect(w.get('.chat__meta').text()).toContain('1 BOT')
+    expect(w.find('.chat__alone').exists()).toBe(false)
+  })
+
+  it('guards Esc and the close button with a draft in another room', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      s.emit({ type: 'joined', roomId: 'setsubun', online: 1 })
+      await w.vm.$nextTick()
+      await w.get('.chat__field').setValue('keep me')
+      s.emit({ type: 'joined', roomId: 'amber', online: 1 })
+      await w.vm.$nextTick()
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(w.emitted('close')).toBeUndefined()
+      confirm.mockReturnValue(true)
+      await w.get('.chat__close').trigger('click')
+      expect(w.emitted('close')).toHaveLength(1)
+    } finally {
+      confirm.mockRestore()
+    }
+  })
+
   it('shows offline copy and does not connect when url is empty', () => {
     const w = mountRoom({ url: '' })
     expect(w.text()).toContain('channel offline')

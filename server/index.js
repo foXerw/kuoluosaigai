@@ -186,6 +186,13 @@ export function createServer(opts = {}) {
     return kept.length >= limit
   }
 
+  // Self-declared, per membership. Never infer that other connections are human.
+  const botCounts = new Map()
+  function population(roomId) {
+    const bots = botCounts.get(roomId)
+    return { online: rooms.get(roomId)?.size || 0, ...(bots ? { bots } : {}) }
+  }
+
   // 离开当前房（若有）：房内其余成员收 leave + presence
   function removeFromRoom(ws, info) {
     const roomId = info.roomId
@@ -194,22 +201,27 @@ export function createServer(opts = {}) {
     const members = rooms.get(roomId)
     if (!members) return
     members.delete(ws)
+    if (info.bot) {
+      const left = botCounts.get(roomId) - 1
+      if (left) botCounts.set(roomId, left)
+      else botCounts.delete(roomId)
+      info.bot = false
+    }
     if (members.size === 0) {
       rooms.delete(roomId)
       return
     }
     sendToRoom(roomId, { type: 'leave', roomId, nick: info.nick, ts: now() }, ws)
-    sendToRoom(roomId, { type: 'presence', roomId, online: members.size }, ws)
+    sendToRoom(roomId, { type: 'presence', roomId, ...population(roomId) }, ws)
   }
 
   // join 是原子的「离开旧房 + 进入新房」（同 ID 重复 join 视为幂等，只回 joined 回执）
-  function joinRoom(ws, info, roomId) {
+  function joinRoom(ws, info, roomId, bot = false) {
     if (info.roomId === roomId) {
-      const members = rooms.get(roomId)
       send(ws, {
         type: 'joined',
         roomId,
-        online: members ? members.size : 0,
+        ...population(roomId),
         selfId: info.connId,
       })
       return
@@ -231,11 +243,13 @@ export function createServer(opts = {}) {
     removeFromRoom(ws, info)
     info.roomId = roomId
     members.add(ws)
+    info.bot = bot
+    if (bot) botCounts.set(roomId, (botCounts.get(roomId) || 0) + 1)
     info.switches.push(now()) // 成功入房计入切房窗（unknown/full/幂等重进路径都不走到这里）
     byConnId.set(info.connId, ws) // 入房登记，供 history-res 按 selfId 点对点路由
     sendToRoom(roomId, { type: 'join', roomId, nick: info.nick, ts: now() }, ws)
-    sendToRoom(roomId, { type: 'presence', roomId, online: members.size }, ws)
-    send(ws, { type: 'joined', roomId, online: members.size, selfId: info.connId })
+    sendToRoom(roomId, { type: 'presence', roomId, ...population(roomId) }, ws)
+    send(ws, { type: 'joined', roomId, ...population(roomId), selfId: info.connId })
   }
 
   function createRoom(ws, info) {
@@ -324,7 +338,7 @@ export function createServer(opts = {}) {
             send(ws, { type: 'rate', ts: now() })
             break
           }
-          joinRoom(ws, info, roomId)
+          joinRoom(ws, info, roomId, frame.bot === true)
           break
         }
         case 'create':
@@ -412,12 +426,14 @@ export function createServer(opts = {}) {
             ? frame.roomIds.filter((id) => typeof id === 'string').slice(0, countsBatchMax)
             : []
           const counts = {}
+          const bots = {}
           for (const id of ids) {
             if (!registry.has(id)) continue
             const members = rooms.get(id)
             counts[id] = members ? members.size : 0
+            if (botCounts.has(id)) bots[id] = botCounts.get(id)
           }
-          send(ws, { type: 'counts', counts })
+          send(ws, { type: 'counts', counts, ...(Object.keys(bots).length ? { bots } : {}) })
           break
         }
         default:

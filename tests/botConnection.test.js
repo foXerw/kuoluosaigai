@@ -145,7 +145,7 @@ describe('createBotConnection', () => {
     expect(statuses).toEqual(['connecting', 'open'])
     const s = lastSocket()
     expect(s.url).toBe('ws://test?nick=ANON-7K2Q')
-    expect(framesOf(s)).toEqual([{ type: 'join', roomId: 'setsubun' }])
+    expect(framesOf(s)).toEqual([{ type: 'join', bot: true, roomId: 'setsubun' }])
   })
 
   it('storedNick 为 null/非法格式 → 不带 nick 参数（让服务器随机分配）', async () => {
@@ -167,7 +167,7 @@ describe('createBotConnection', () => {
     const { conn, statuses } = makeConn({ WebSocketImpl: StubSocket, ...sch })
     conn.connect('roomA')
     StubSocket.instances[0].open()
-    expect(framesOf(StubSocket.instances[0])).toEqual([{ type: 'join', roomId: 'roomA' }])
+    expect(framesOf(StubSocket.instances[0])).toEqual([{ type: 'join', bot: true, roomId: 'roomA' }])
 
     // 连续 4 次异常断开都发生在到达 open 之前 → 计数器不重置，档位逐进并封顶
     StubSocket.instances[0].fail(1006)
@@ -183,7 +183,7 @@ describe('createBotConnection', () => {
     // 第 5 次重连成功 open → 自动 rejoin 断线前房间（currentRoomId），且计数器归零
     sch.fireNext() // → stub5
     StubSocket.instances[4].open()
-    expect(framesOf(StubSocket.instances[4])).toEqual([{ type: 'join', roomId: 'roomA' }])
+    expect(framesOf(StubSocket.instances[4])).toEqual([{ type: 'join', bot: true, roomId: 'roomA' }])
     StubSocket.instances[4].fail(1006)
     expect(sch.scheduled[4]).toBe(1000) // open 归零：下次退避重新从 1000 起步
 
@@ -199,13 +199,13 @@ describe('createBotConnection', () => {
     conn.connect('roomA')
     await vi.advanceTimersByTimeAsync(0)
     const s1 = lastSocket()
-    expect(framesOf(s1)).toEqual([{ type: 'join', roomId: 'roomA' }])
+    expect(framesOf(s1)).toEqual([{ type: 'join', bot: true, roomId: 'roomA' }])
 
     // open 态：立即 join
     conn.switchRoom('roomB')
     expect(framesOf(s1)).toEqual([
-      { type: 'join', roomId: 'roomA' },
-      { type: 'join', roomId: 'roomB' },
+      { type: 'join', bot: true, roomId: 'roomA' },
+      { type: 'join', bot: true, roomId: 'roomB' },
     ])
 
     // 断开（非用户）→ closed 态切房只记账；下次 open 自动 join 新房
@@ -218,7 +218,7 @@ describe('createBotConnection', () => {
     // vitest 的 advanceTimersByTimeAsync(0) 不会补触发同刻 timer——再多推 1ms 越过它
     await vi.advanceTimersByTimeAsync(1)
     const s2 = lastSocket()
-    expect(framesOf(s2)).toEqual([{ type: 'join', roomId: 'roomC' }])
+    expect(framesOf(s2)).toEqual([{ type: 'join', bot: true, roomId: 'roomC' }])
   })
 
   it('close() 后不再重连（closedByUser 语义）；send 在非 open 态返回 false 不抛', async () => {
@@ -236,7 +236,7 @@ describe('createBotConnection', () => {
     expect(conn.send({ type: 'message', text: 'hi', badge: '' })).toBe(true)
     const s = lastSocket()
     expect(framesOf(s)).toEqual([
-      { type: 'join', roomId: 'roomA' },
+      { type: 'join', bot: true, roomId: 'roomA' },
       { type: 'message', text: 'hi', badge: '' },
     ])
 
@@ -264,7 +264,7 @@ describe('createBotConnection', () => {
     conn.connect('roomA')
     const s1 = StubSocket.instances[0]
     s1.open()
-    expect(framesOf(s1)).toEqual([{ type: 'join', roomId: 'roomA' }])
+    expect(framesOf(s1)).toEqual([{ type: 'join', bot: true, roomId: 'roomA' }])
 
     // 用户 close()：真实 WS 语义下 close 事件迟到（StubSocket.close 不同步派发）
     conn.close()
@@ -284,10 +284,10 @@ describe('createBotConnection', () => {
     expect(sch.pending()).toBe(0)
     // ④ s2 未孤儿化：正常 open、join、send 全部落在 s2
     s2.open()
-    expect(framesOf(s2)).toEqual([{ type: 'join', roomId: 'roomA' }])
+    expect(framesOf(s2)).toEqual([{ type: 'join', bot: true, roomId: 'roomA' }])
     expect(conn.send({ type: 'message', text: 'live' })).toBe(true)
     expect(framesOf(s2)).toEqual([
-      { type: 'join', roomId: 'roomA' },
+      { type: 'join', bot: true, roomId: 'roomA' },
       { type: 'message', text: 'live' },
     ])
     // ⑤ 旧 socket 在途帧：不得混入 onFrame

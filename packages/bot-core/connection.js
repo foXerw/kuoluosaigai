@@ -69,7 +69,7 @@ export function createBotConnection({
 
   function join(roomId) {
     if (typeof roomId !== 'string' || roomId === '') return
-    sendFrame({ type: 'join', roomId })
+    sendFrame({ type: 'join', bot: true, roomId })
   }
 
   function openSocket() {

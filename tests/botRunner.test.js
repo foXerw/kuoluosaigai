@@ -151,7 +151,7 @@ describe('createBotRunner', () => {
   it('入站 message → buffer.push + activity + decide 命中 → think sleep → fetch → typing sleep → send + usage 进 onState', async () => {
     const ctx = makeRunner({ rng: mkRng([0.5, 0, 0.5, 0.9, 0.5]) }) // streak, prob命中, think=5000, typing=1900, afk不中
     const s = land(ctx)
-    expect(framesOf(s)).toEqual([{ type: 'join', roomId: 'roomA' }])
+    expect(framesOf(s)).toEqual([{ type: 'join', bot: true, roomId: 'roomA' }])
     ctx.events.length = 0 // 只看消息帧之后的事件
 
     s.emit(msgFrame({ id: 'p1', ts: 50 }))
@@ -228,8 +228,8 @@ describe('createBotRunner', () => {
     ctx.runner.switchRoom('roomB')
     expect(ctx.runner.getBuffer()).toEqual([])
     expect(framesOf(s).filter((f) => f.type === 'join')).toEqual([
-      { type: 'join', roomId: 'roomA' },
-      { type: 'join', roomId: 'roomB' },
+      { type: 'join', bot: true, roomId: 'roomA' },
+      { type: 'join', bot: true, roomId: 'roomB' },
     ])
     fd.resolve(llmOk('晚到的回复'))
     await flush()
@@ -609,7 +609,7 @@ describe('createBotRunner', () => {
     const s2 = StubSocket.instances[1]
     expect(s2).toBeTruthy()
     s2.open()
-    expect(framesOf(s2)).toEqual([{ type: 'join', roomId: 'roomA' }]) // connection 自动 rejoin
+    expect(framesOf(s2)).toEqual([{ type: 'join', bot: true, roomId: 'roomA' }]) // connection 自动 rejoin
     s2.emit({ type: 'joined', roomId: 'roomA', selfId: 42, online: 1 })
     const st = ctx.patches[ctx.patches.length - 1]
     expect(st.status).toBe('open')
@@ -786,7 +786,7 @@ describe('createBotRunner', () => {
     expect(ctx.runner.getBuffer().map((f) => f.id)).toEqual(['g1']) // 刹车不拦观察
     expect(ctx.sleepQ.map((x) => x.ms)).toEqual([])
     expect(ctx.fetchImpl).not.toHaveBeenCalled()
-    expect(framesOf(s)).toEqual([{ type: 'join', roomId: 'roomA' }])
+    expect(framesOf(s)).toEqual([{ type: 'join', bot: true, roomId: 'roomA' }])
   })
 
   it('gate 不拦点名：allowSpeak(true)=true → 全管道照常走到 LLM', async () => {

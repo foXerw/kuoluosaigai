@@ -38,6 +38,28 @@ export function useChat(url, { badge = '', onReceipt } = {}) {
   const online = ref(0) // 当前房在线数
   const rooms = ref(loadRooms())
   const counts = ref({})
+  const botCounts = ref({})
+  const botsHere = ref(0)
+  const expiries = new Map()
+  function clearCounts() {
+    for (const timer of expiries.values()) clearTimeout(timer)
+    expiries.clear()
+    counts.value = {}
+    botCounts.value = {}
+  }
+  function updateCounts(frame) {
+    for (const [id, count] of Object.entries(frame.counts)) {
+      if (!Number.isSafeInteger(count) || count < 0) continue
+      counts.value[id] = count
+      botCounts.value[id] = frame.bots?.[id] || 0
+      clearTimeout(expiries.get(id))
+      expiries.set(id, setTimeout(() => {
+        delete counts.value[id]
+        delete botCounts.value[id]
+        expiries.delete(id)
+      }, 30000))
+    }
+  }
   const joinNotice = ref('') // '' | 'NO SUCH ROOM' | 'ROOM FULL' | 'SLOW DOWN'
   // cache 与 sysByRoom 都是非响应式容器（Map/内部数组）：每次写入 +1，
   // 作为 messages computed 的重算信号（Map 变异本身不触发 Vue 依赖）
@@ -127,6 +149,7 @@ export function useChat(url, { badge = '', onReceipt } = {}) {
     currentRoom.value = frame.roomId
     selfId.value = frame.selfId
     online.value = frame.online
+    botsHere.value = frame.bots || 0
     cache.touch(frame.roomId)
     sysByRoom.touch(frame.roomId)
     rooms.value = addRoom(frame.roomId) // 持久化尽力而为：以返回列表为准（配额失败也不丢会话内列表）
@@ -204,7 +227,10 @@ export function useChat(url, { badge = '', onReceipt } = {}) {
         }
         break
       case 'presence':
-        if (frame.roomId === currentRoom.value) online.value = frame.online
+        if (frame.roomId === currentRoom.value) {
+          online.value = frame.online
+          botsHere.value = frame.bots || 0
+        }
         break
       case 'join':
       case 'leave':
@@ -225,7 +251,7 @@ export function useChat(url, { badge = '', onReceipt } = {}) {
         break
       case 'counts':
         if (frame.counts && typeof frame.counts === 'object') {
-          counts.value = { ...counts.value, ...frame.counts }
+          updateCounts(frame)
         }
         break
       case 'rate':
@@ -336,6 +362,7 @@ export function useChat(url, { badge = '', onReceipt } = {}) {
   }
 
   function disconnect() {
+    clearCounts()
     closedByUser = true
     if (retryTimer) {
       clearTimeout(retryTimer)
@@ -370,6 +397,7 @@ export function useChat(url, { badge = '', onReceipt } = {}) {
     online,
     rooms,
     counts,
+    botCounts, botsHere, clearCounts,
     joinNotice,
     connect, // connect(landingRoomId)：open 后 join 它；重连优先断开前 currentRoom
     disconnect,

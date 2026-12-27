@@ -1,7 +1,7 @@
 <template>
   <aside v-focus-dialog class="drawer" role="dialog" aria-modal="true" aria-label="房间列表">
     <div class="drawer__head">
-      <span class="drawer__title">▚ ROOMS</span>
+      <span class="drawer__title">▚ ROOMS · 在线连接</span>
       <button class="drawer__close" aria-label="关闭房间列表" @click="$emit('close')">✕</button>
     </div>
 
@@ -17,7 +17,7 @@
         >
           <span class="drawer__dot" :style="{ color: dotColor(id) }">●</span>
           <span class="drawer__name">{{ displayName(id) }}</span>
-          <span class="drawer__count">{{ countOf(id) }}</span>
+          <span class="drawer__count">{{ countOf(id) }}<span v-if="botCounts[id]"> · {{ botCounts[id] }} BOT</span></span>
         </button>
       </section>
 
@@ -33,7 +33,7 @@
         >
           <span class="drawer__dot">●</span>
           <button type="button" class="drawer__name" @click.stop="join(id)" :aria-label="'加入房间 ' + id">{{ id }}</button>
-          <span class="drawer__count">{{ countOf(id) }}</span>
+          <span class="drawer__count">{{ countOf(id) }}<span v-if="botCounts[id]"> · {{ botCounts[id] }} BOT</span></span>
           <button class="drawer__copy" :aria-label="'复制房间码 ' + id" :title="id" @click.stop="copyId(id)">
             {{ copiedId === id ? 'COPIED' : '⧉' }}
           </button>
@@ -66,6 +66,7 @@ export default {
   props: {
     rooms: { type: Array, default: () => [] }, // string[]：全部房间 id（含公共房）
     current: { type: String, default: '' },
+    botCounts: { type: Object, default: () => ({}) },
     counts: { type: Object, default: () => ({}) }, // roomId → 在线数（缺 key 显示 --）
     notice: { type: String, default: '' }, // '' | 'NO SUCH ROOM' | ...
   },

@@ -12,8 +12,10 @@
         :class="{ 'chat__btn--on': rulesOpen }"
         @click="toggleRules"
       >[RULES ?]</button>
-      <span class="chat__meta">{{ online }} online · {{ statusLabel }}</span>
-      <button class="chat__close" aria-label="关闭聊天室" @click="$emit('close')">✕</button>
+      <span class="chat__meta" title="在线连接总数，包含机器人和多个标签页">
+        {{ online }} online<span v-if="botsHere"> · {{ botsHere }} BOT</span> · {{ statusLabel }}
+      </span>
+      <button class="chat__close" aria-label="关闭聊天室" @click="requestClose">✕</button>
     </div>
 
     <div v-if="!url" class="chat__offline">频道离线 · channel offline</div>
@@ -35,7 +37,7 @@
       <div v-if="alone" class="chat__alone">
         <span>频道待机 · 这里只有你</span>
         <button v-if="activeChannel" type="button" @click="join(activeChannel.roomId)">
-          前往 {{ activeChannel.prefix }} · {{ counts[activeChannel.roomId] }} 在线
+          前往 {{ activeChannel.prefix }} · {{ counts[activeChannel.roomId] }} 个连接<span v-if="botCounts[activeChannel.roomId]"> · {{ botCounts[activeChannel.roomId] }} BOT</span>
         </button>
         <button type="button" @click="toggleDrawer">查看频道人数</button>
         <button type="button" @click="createPrivate">新建房间并邀请</button>
@@ -70,6 +72,7 @@
       :rooms="rooms"
       :current="currentRoom ?? ''"
       :counts="counts"
+        :bot-counts="botCounts"
       :notice="joinNotice"
       @join="join"
       @create="create"
@@ -123,14 +126,15 @@ export default {
     })
     const composer = useComposer(chat)
     const alone = computed(() => chat.status.value === 'open' && !!chat.currentRoom.value &&
-      chat.online.value === 1 && !chat.messages.value.length)
+      chat.online.value === 1 && PUBLIC_ROOM_IDS.includes(chat.currentRoom.value))
     const activeChannel = computed(() => CHANNELS
       .filter(({ roomId }) => roomId !== chat.currentRoom.value &&
         chat.counts.value[roomId] > 0 && chat.counts.value[roomId] < 100)
-      .sort((a, b) => chat.counts.value[b.roomId] - chat.counts.value[a.roomId])[0])
-    watch([alone, chat.currentRoom], ([empty]) => {
-      if (empty) chat.refreshCounts(PUBLIC_ROOM_IDS)
-    })
+      .sort((a, b) => {
+        const others = id => chat.counts.value[id] - (chat.botCounts.value[id] || 0)
+        return others(b.roomId) - others(a.roomId)
+      })[0])
+
     const listEl = ref(null)
     const drawerOpen = ref(false)
     const rulesOpen = ref(false)
@@ -175,14 +179,37 @@ export default {
         drawerOpen.value = false
         return
       }
+      requestClose()
+    }
+
+    function requestClose() {
+      if (composer.hasUnsent() && !window.confirm('尚有草稿或未确认的消息。关闭后无法找回，仍要退出吗？')) return
       emit('close')
     }
 
     function toggleDrawer() {
       drawerOpen.value = !drawerOpen.value
-      // 仅在打开且在线时刷新在线数；离线打开静默（R5：不发任何帧）
-      if (drawerOpen.value && chat.status.value === 'open') chat.refreshCounts()
     }
+
+    // One timer for both surfaces. Stop on hide, disconnect, room switch or unmount.
+    const visible = ref(!document.hidden)
+    function visibilityChanged() {
+      chat.clearCounts()
+      visible.value = !document.hidden
+    }
+    document.addEventListener('visibilitychange', visibilityChanged)
+    onBeforeUnmount(() => document.removeEventListener('visibilitychange', visibilityChanged))
+    watch([alone, chat.currentRoom, drawerOpen, visible, chat.status], (_, __, cleanup) => {
+      if (!visible.value || chat.status.value !== 'open') {
+        chat.clearCounts()
+        return
+      }
+      if (!alone.value && !drawerOpen.value) return
+      const refresh = () => chat.refreshCounts(drawerOpen.value ? chat.rooms.value : PUBLIC_ROOM_IDS)
+      refresh()
+      const timer = setInterval(refresh, 15000)
+      cleanup(() => clearInterval(timer))
+    })
 
     function createPrivate() {
       drawerOpen.value = true
@@ -241,6 +268,9 @@ export default {
       online: chat.online,
       rooms: chat.rooms,
       counts: chat.counts,
+      botsHere: chat.botsHere,
+      botCounts: chat.botCounts,
+      requestClose,
       joinNotice: chat.joinNotice,
       cache: chat.cache, // 集成测试校验用（removeRoom 后 cache.get 为空）；模板不消费
       ...composer,

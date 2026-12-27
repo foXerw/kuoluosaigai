@@ -81,5 +81,8 @@ export function useComposer(chat) {
   }
   watch(chat.status, status => { if (status !== 'open') interrupt() }, { flush: 'sync' })
   onBeforeUnmount(interrupt)
-  return { draft, editor, length, limit: LIMIT, onSubmit, settle, recover }
+  function hasUnsent() {
+    return [...rooms.values()].some(state => state.draft.trim() || state.sending || state.recovery.length)
+  }
+  return { hasUnsent, draft, editor, length, limit: LIMIT, onSubmit, settle, recover }
 }

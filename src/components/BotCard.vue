@@ -23,10 +23,12 @@
         <button class="bot-card__room-go" :disabled="!canSwitch || bot.rt.otherTab" @click="confirmRoom">切房</button>
       </label>
       <span class="bot-card__stat">
-        会话 tokens {{ bot.rt.session.promptTokens }}p / {{ bot.rt.session.completionTokens }}c ·
+        本次会话 {{ bot.rt.session.promptTokens + bot.rt.session.completionTokens }} tokens ·
+        输入 {{ bot.rt.session.promptTokens }} / 输出 {{ bot.rt.session.completionTokens }} ·
         发言 {{ bot.rt.session.messages }}
       </span>
-      <span class="bot-card__stat">小时余量 {{ hourLeft }}/{{ hourlyCap }}</span>
+      <span class="bot-card__stat">小时余量 {{ hourLeft }}/{{ hourlyCap }}
+        <meter aria-label="每小时发言剩余额度" min="0" :max="hourlyCap" :value="hourLeft" :low="hourlyCap * 0.2" :optimum="hourlyCap"></meter></span>
     </div>
 
     <footer class="bot-card__ops">

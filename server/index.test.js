@@ -579,6 +579,19 @@ describe('chat server', () => {
       b.ws.close()
     })
 
+    it('includes declared bots before they speak and moves their count with them', async () => {
+      await boot()
+      const a = await connect()
+      await nextFrame(a.received)
+      for (const roomId of ['nebula', 'nebula', 'amber']) {
+        send(a, { type: 'join', roomId, bot: true })
+        expect(await nextFrame(a.received)).toMatchObject({ type: 'joined', online: 1, bots: 1 })
+        send(a, { type: 'counts', roomIds: ['nebula', 'amber'] })
+        expect((await nextFrame(a.received)).bots).toEqual({ [roomId]: 1 })
+      }
+      a.ws.close()
+    })
+
     it('answers counts with online numbers for registered ids and omits unknown ids', async () => {
       await boot()
       const a = await connect()

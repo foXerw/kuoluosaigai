@@ -7,6 +7,7 @@
     </header>
     <main class="shell__center">
       <CenterGate :color="channel.color" @enter="$emit('enter')" />
+      <p class="shell__hint">{{ channel.hint }}</p>
     </main>
     <footer class="shell__status">
       <span class="shell__online">● STANDBY</span>
@@ -76,7 +77,9 @@ export default {
   position: relative;
   z-index: 3;
 }
+.shell__hint { font-size: 12px; letter-spacing: .08em; opacity: .8; margin: 18px 0 0; }
 .shell__center {
+  flex-direction: column;
   flex: 1;
   display: flex;
   justify-content: center;

@@ -220,7 +220,7 @@ export function createBotRunner({
     joinRetryTimer = setTimeout(() => {
       joinRetryTimer = null
       if (!started || !connection) return
-      connection.send({ type: 'join', roomId: connection.currentRoomId })
+      connection.send({ type: 'join', bot: true, roomId: connection.currentRoomId })
     }, JOIN_RETRY_MS)
   }
 

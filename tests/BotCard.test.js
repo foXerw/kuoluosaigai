@@ -94,6 +94,8 @@ describe('BotCard', () => {
     expect(text).toContain('BOT·美化') // badge 预览与 runner 口径一致
     expect(w.find('.bot-card__lamp').classes()).toContain('bot-card__lamp--stopped')
     expect(text).toContain('setsubun')
+    expect(text).toContain('1540 tokens')
+    expect(w.get('meter').element.value).toBe(RHYTHM_DEFAULTS.hourlyCap - 7)
     expect(text).toContain('1200') // prompt tokens
     expect(text).toContain('340') // completion tokens
     expect(text).toContain('5') // 发言数
