@@ -36,6 +36,24 @@ const bot = {
 }
 
 describe('RemoteDeck', () => {
+  it('uses the running daemon limits and never guesses a missing cap', () => {
+    function panel(limits) {
+      const store = makeStore({
+        devices: [{ deviceId: 'd1', name: 'lab-vm' }],
+        selectedDevice: { deviceId: 'd1', name: 'lab-vm' },
+        status: 'open', online: true, bots: [{ ...bot, limits }],
+      })
+      return mount(RemoteDeck, { props: { store } }).get('.bot-card')
+    }
+    const card = panel({ hourlyCap: 4, pending: true, attempts: 2,
+      budget: { input: 2, output: 8, limit: 0.5, requests: 10 } })
+    expect(card.text()).toContain('小时余量 2/4')
+    expect(card.text()).toContain('最多 10 次')
+    expect(card.text()).toContain('重新启动后生效')
+    expect(panel({ hourlyCap: 0 }).text()).toContain('仅响应点名')
+    expect(panel(undefined).text()).toContain('小时额度未知')
+  })
+
   it('无设备：显示配对表单；提交调用 pair，且没有 key 输入框', async () => {
     const store = makeStore()
     const w = mount(RemoteDeck, { props: { store } })

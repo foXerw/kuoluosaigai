@@ -148,9 +148,15 @@ export default {
         model: b.model,
         providerId: b.providerId,
         roomId: b.room,
-        hourlyBudget: undefined,
+        hourlyBudget: b.limits?.hourlyCap,
+        budget: b.limits?.budget,
         rt: {
           status: b.status || 'stopped',
+          budgetPending: b.limits?.pending,
+          attempts: b.limits?.attempts,
+          spending: b.limits?.spending,
+          spendingError: b.limits?.spendingError,
+          lastErrorKind: b.limits?.lastErrorKind,
           error: null,
           nick: b.nick || null,
           roomId: b.room,
@@ -293,4 +299,7 @@ export default {
 .remote__forget { margin-top: 4px; }
 .remote__cards--off { opacity: 0.45; pointer-events: none; }
 .remote__revoke:disabled { opacity: 0.3; cursor: default; }
+@media (pointer: coarse), (max-width: 600px) {
+  .remote button { min-height: 44px; min-width: 44px; }
+}
 </style>

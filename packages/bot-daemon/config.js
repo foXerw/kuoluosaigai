@@ -31,7 +31,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { validBudget, MAX_BOTS, parseClock, DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE } from 'kuoluosaigai-bot-core'
+import { botFieldErrors, validBudget, MAX_BOTS, parseClock, DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE } from 'kuoluosaigai-bot-core'
 
 // 再导出：MAX_BOTS 唯一来源是 core，daemon 各处（含测试）从这里取，不得抄字面量。
 export { MAX_BOTS }
@@ -42,7 +42,6 @@ const SERVER_URL_RE = /^wss?:\/\//
 const HTTP_URL_RE = /^https?:\/\//
 const BOT_ID_RE = /^[a-z0-9-]{1,32}$/ // Q3：id 必填且稳定，改名=变更、增删 id=增删
 // 私房固定 6 位；四个公共房是 5–8 位（amber/magenta/setsubun/nebula）。R15：仅形状。
-const ROOM_RE = /^[a-z0-9]{5,8}$/
 
 
 const TOP_KEYS = ['name', 'serverUrl', 'provider', 'limits', 'ownerNick', 'bots']
@@ -268,39 +267,10 @@ export function validateConfig(raw) {
       } else {
         seenIds.add(b.id)
       }
-      if (typeof b.name !== 'string' || b.name.trim() === '') errors.push(at + '.name: 必须是非空字符串')
-      if (typeof b.persona !== 'string' || b.persona.trim() === '') errors.push(at + '.persona: 必须是非空字符串')
-      if (typeof b.room !== 'string' || !ROOM_RE.test(b.room)) {
-        errors.push(at + '.room: 必须匹配 /^[a-z0-9]{5,8}$/（R15：仅形状校验；私房 6 位、公共房 5–8 位；存在性归运行时 join-error 与 doctor 实测）')
+      for (const [key, message] of Object.entries(botFieldErrors(b))) {
+        errors.push(at + '.' + key + ': ' + message)
       }
-      // 可选数值字段：显式 undefined（如 process.env 未设）按未提供走缺省；给了就要合法。
-      let chattiness = DEFAULT_CHATTINESS
-      if ('chattiness' in b && b.chattiness !== undefined) {
-        if (Number.isFinite(b.chattiness) && b.chattiness >= 0 && b.chattiness <= 100) {
-          chattiness = b.chattiness
-        } else {
-          errors.push(at + '.chattiness: 必须是 0~100 的数字')
-        }
-      }
-      let temperature = DEFAULT_TEMPERATURE
-      if ('temperature' in b && b.temperature !== undefined) {
-        if (Number.isFinite(b.temperature) && b.temperature >= 0) {
-          temperature = b.temperature
-        } else {
-          errors.push(at + '.temperature: 必须是 ≥0 的有限数字')
-        }
-      }
-      // hourlyBudget 已接线（裁定 R24，core Task 3b）：Task 7 交 addBot →
-      // deck.normalizeCfg 保留 → runner 按存在与否传 createRhythm params.hourlyCap。
-      // 语义：缺省不写=沿用 rhythm 默认 30；0=合法（点名外一条不发）；两者不可混写。
-      let hourlyBudget
-      if ('hourlyBudget' in b && b.hourlyBudget !== undefined) {
-        if (Number.isFinite(b.hourlyBudget) && b.hourlyBudget >= 0) {
-          hourlyBudget = b.hourlyBudget
-        } else {
-          errors.push(at + '.hourlyBudget: 必须是 ≥0 的有限数字')
-        }
-      }
+      const { chattiness = DEFAULT_CHATTINESS, temperature = DEFAULT_TEMPERATURE, hourlyBudget } = b
       let rawPrompt
       if ('rawPrompt' in b && b.rawPrompt !== undefined) {
         if (typeof b.rawPrompt === 'string') {
@@ -311,7 +281,7 @@ export function validateConfig(raw) {
       }
       const bot = { id: b.id, name: b.name, persona: b.persona, room: b.room, chattiness, temperature }
       if (b.budget !== undefined) {
-        if (!validBudget(b.budget)) errors.push(at + '.budget: 需提供正数 limit、每百万 input/output 单价和正整数 requests')
+        if (!validBudget(b.budget)) errors.push(at + '.budget: 需提供正数 limit、每百万 input/output 单价和正整数 requests，选填 dailyLimit、monthlyLimit 必须为正数')
         else bot.budget = { ...b.budget }
       }
       if (hourlyBudget !== undefined) bot.hourlyBudget = hourlyBudget

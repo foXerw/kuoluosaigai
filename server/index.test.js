@@ -578,6 +578,29 @@ describe('chat server', () => {
       }
     })
 
+    it('keeps the next pair of long histories available for a second concurrent joiner', async () => {
+      await boot({ historyReplyCap: 3, historyResLimit: 1 })
+      const peers = []
+      for (let i = 0; i < 8; i++) {
+        const c = await connect()
+        await nextFrame(c.received)
+        await joinRoom(c, 'amber')
+        peers.push(c)
+        if (i < 6) {
+          send(c, { type: 'message', text: 'seen-' + i })
+          await vi.waitFor(() => expect(c.received.some(f => f.text === 'seen-' + i)).toBe(true), { interval: 5 })
+        }
+      }
+      for (const reader of peers.slice(6)) send(reader, { type: 'history-req' })
+      const requests = () => peers.slice(0, 6).map(c => c.received.find(f => f.type === 'history-req')?.from)
+      await vi.waitFor(() => expect(requests().filter(Boolean)).toHaveLength(6))
+      const [a, b, c, d] = requests()
+      expect(a).toBe(b)
+      expect(c).toBe(d)
+      expect(a).not.toBe(c)
+      for (const peer of peers) peer.ws.close()
+    })
+
     it('shares successive windows across peers with history and skips a saturated responder', async () => {
       await boot({ historyReplyCap: 1, historyResLimit: 1 })
       const peers = []

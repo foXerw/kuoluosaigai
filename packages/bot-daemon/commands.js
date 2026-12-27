@@ -72,6 +72,7 @@ export function buildDevState({ snapshot, provider, configBots } = {}) {
       status: b.status,
       nick: b.nick,
       hourCount: b.hourCount,
+      limits: b.limits,
       session: { ...(b.session || {}) },
       lifetime: { ...(b.lifetime || {}) },
       persona: typeof c.persona === 'string' ? c.persona : '',

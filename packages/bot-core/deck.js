@@ -40,7 +40,8 @@
 //    不碰浏览器全局（reactive/lease/storage/主人昵称读取全由宿主注入）；
 //    不碰 useChat/roomCache/roomList。
 
-import { createIdleScheduler } from './rhythm.js'
+import { createIdleScheduler, RHYTHM_DEFAULTS } from './rhythm.js'
+import { createSpending } from './spending.js'
 import { createBotRunner } from './runner.js'
 import { createGate, createHourAccountor, parseClock } from './schedule.js'
 import { HEARTBEAT_MS } from './timing.js'
@@ -228,6 +229,15 @@ export function createDeck({
     storageDegraded: !!storage.memoryOnly,
     storageConflict: false,
     saving: false,
+    serverUrl: wsUrl,
+    whenSaved: () => storage.whenSaved?.(),
+    canExport: () => !store.storageConflict && !store.saving && (storage.canExport?.() ?? true),
+    requestStop(id) {
+      const item = findBot(id)
+      if (!item || running.has(id)) return false
+      item.rt.stopRequested = !!lease.requestStop?.(id)
+      return item.rt.stopRequested
+    },
     get leaseDegraded() {
       return !!lease.degraded
     },
@@ -292,6 +302,10 @@ export function createDeck({
     removeBot(id) {
       const idx = store.bots.findIndex((b) => b.id === id)
       if (idx === -1) return false
+      if (lease.isHeldElsewhere(id)) {
+        store.bots[idx].rt.otherTab = true
+        return false
+      }
       if (running.has(id)) {
         stopBotInternal(id) // 运行中先 stop（含释放租约/调度回收）
       } else {
@@ -322,6 +336,15 @@ export function createDeck({
       const token = ++startSeq
       intent.set(id, token)
       const rt = item.rt
+      if (store.saving) {
+        await storage.whenSaved()
+        if (disposed || intent.get(id) !== token || !findBot(id)) return false
+      }
+      // Check before replacing a stale lease as well as after the wait.
+      if (storage.canStart && !storage.canStart(id)) {
+        rt.error = '配置已在其他页面更改，请刷新后启动'
+        return false
+      }
       rt.otherTab = false
       rt.error = null // null-as-absent 只作用于 runner patch 合并；store 主动复位
       rt.status = 'connecting' // 终审 #3 双保险：acquire 窗口期即禁用启动钮，失败路径回滚
@@ -340,7 +363,10 @@ export function createDeck({
         return false
       }
       if (!ok) {
-        rt.otherTab = true
+        if (lease.owns && !lease.isHeldElsewhere(id)) {
+          lease.release(id)
+          rt.otherTab = false
+        } else rt.otherTab = true
         rt.status = 'stopped' // 终审 #3：失败回滚，别永挂 CONNECTING
         return false
       }
@@ -357,7 +383,11 @@ export function createDeck({
       sessionBaselines.set(id, { promptTokens: 0, completionTokens: 0 })
       let runner
       try {
-        runner = createRunner(makeRunnerOpts(item))
+        const options = makeRunnerOpts(item)
+        runner = createRunner(options)
+        const usage = options.spending?.inspect()
+        rt.spending = usage?.totals ?? null
+        rt.spendingError = !!usage?.reason && !usage.totals
       } catch (e) {
         lease.release(id)
         rt.status = 'error'
@@ -368,6 +398,7 @@ export function createDeck({
       rt.hourCount = 0
       rt.rev = 0
       rt.activeBudget = item.budget ? { ...item.budget } : null
+      rt.activeHourlyCap = item.hourlyBudget ?? RHYTHM_DEFAULTS.hourlyCap
       rt.attempts = 0
       rt.lastLatencyMs = null
       rt.lastErrorKind = null
@@ -420,6 +451,7 @@ export function createDeck({
       for (const item of store.bots) {
         if (running.has(item.id) && checkOwnership(item.id)) continue
         item.rt.otherTab = lease.isHeldElsewhere(item.id)
+        if (!item.rt.otherTab) item.rt.stopRequested = false
       }
     },
 
@@ -487,7 +519,7 @@ export function createDeck({
 
   function checkOwnership(id) {
     if (disposed || !running.has(id)) return false
-    if (!lease.owns || lease.owns(id)) return true
+    if ((!lease.owns || lease.owns(id)) && (!storage.isPresent || storage.isPresent(id))) return true
     stopBotInternal(id)
     const item = findBot(id)
     if (item) item.rt.otherTab = lease.isHeldElsewhere(id)
@@ -670,6 +702,7 @@ export function createDeck({
       WebSocketImpl: deps.WebSocketImpl,
       sleep: deps.sleep,
       canRun: () => checkOwnership(item.id),
+      spending: storage.readSpending ? createSpending(storage, item.id, item.budget, now) : null,
       onDiagnostic: patch => Object.assign(item.rt, patch),
       // 一个 runner 对应一次启动。迟到响应不再向当前会话发布状态。
       onLateUsage: ({ promptTokens, completionTokens }) => {

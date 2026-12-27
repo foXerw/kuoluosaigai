@@ -603,9 +603,9 @@ describe('snapshot 与观测汇（Task 1 的端口在此接线）', () => {
     expect(s).not.toContain(SECRET.slice(0, 10))
     expect(s).not.toContain(SECRET.slice(-10))
     expect(s).not.toContain('apiKey')
-    // 形状钉住（Task 10/P3 消费面）：每 bot 八字段 + meta 八键（P3b 增 paired/linkStatus）
+    // 形状钉住（Task 10/P3 消费面）：每 bot 九字段（含脱敏额度） + meta 八键（P3b 增 paired/linkStatus）
     const lixiao = ctx.host.snapshot().bots.find((b) => b.id === 'lixiao')
-    expect(Object.keys(lixiao).sort()).toEqual(['hourCount', 'id', 'lifetime', 'name', 'nick', 'room', 'session', 'status'])
+    expect(Object.keys(lixiao).sort()).toEqual(['hourCount', 'id', 'lifetime', 'limits', 'name', 'nick', 'room', 'session', 'status'])
     expect(lixiao.session).toEqual({ promptTokens: 0, completionTokens: 0, messages: 0 })
     expect(['deviceId', 'name', 'uptimeMs', 'globalHourCount', 'generatedAt', 'restartRequired', 'paired', 'linkStatus']).toEqual(
       expect.arrayContaining(Object.keys(ctx.host.snapshot().meta)),
@@ -660,6 +660,7 @@ it('tracks budget creation, changes and removal without restarting or resetting 
   expect(same.changed).toEqual([])
   await change({ ...budget, limit: 0.01, requests: 1 })
   expect(ctx.log.hasWarn('0.5 / 10')).toBe(true)
+  expect(ctx.host.snapshot().bots[0].limits).toMatchObject({ hourlyCap: 20, pending: true, budget })
   await change(null)
   await change({ ...budget, requests: 1 })
   expect(ctx.calls.opts).toHaveLength(1)

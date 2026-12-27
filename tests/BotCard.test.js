@@ -168,6 +168,8 @@ describe('BotCard', () => {
     await w.find('.bot-card__clear').trigger('click')
     expect(w.emitted('clear-buffer')).toEqual([[]])
     await w.find('.bot-card__remove').trigger('click')
+    expect(w.emitted('remove')).toBeUndefined()
+    await w.get('.bot-card__confirm-remove').trigger('click')
     expect(w.emitted('remove')).toEqual([[]])
   })
 
@@ -201,4 +203,22 @@ describe('BotCard', () => {
     expect(w.text()).not.toContain(API_KEY)
     expect(w.html()).not.toContain(API_KEY)
   })
+})
+
+it('shows period budget warnings and clears an optional cap on edit', async () => {
+  const { store } = setup()
+  const budget = { requests: 2, input: 2, output: 8, limit: 1, dailyLimit: 2, monthlyLimit: 3 }
+  const bot = seed(store, { budget })
+  bot.rt.spending = { today: 1.7, month: 1.7 }
+  const w = mountCard(store, bot)
+  expect(w.text()).toContain('今日费用已使用至少 80%')
+  await w.get('.bot-card__edit-toggle').trigger('click')
+  const daily = w.findAll('input[type=number]')[4]
+  await daily.setValue('0')
+  expect(w.get('.bot-card__save').element.disabled).toBe(true)
+  await daily.setValue('')
+  await w.get('.bot-card__save').trigger('click')
+  const changed = w.emitted('update')[0][0].budget
+  expect(changed.monthlyLimit).toBe(3)
+  expect(changed.dailyLimit).toBeUndefined()
 })

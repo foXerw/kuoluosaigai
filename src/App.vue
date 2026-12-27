@@ -34,7 +34,7 @@ import ChatRoom from './components/ChatRoom.vue'
 import BotDeck from './components/BotDeck.vue'
 import ScanlineWipe from './components/ScanlineWipe.vue'
 import { pickChannel, reshuffleChannel } from './theme/channels'
-import { createBotStore } from './bots/store'
+import { CONFIG_KEY, createBotStore } from './bots/store'
 import { LEASE_KEY } from './bots/lease'
 import { createRemoteStore } from './bots/remoteStore'
 
@@ -156,7 +156,7 @@ export default {
       this.chatOpen = true
     },
     checkBotLeases(event) {
-      if (event.type !== 'storage' || !event.key || event.key === LEASE_KEY) this.botStore.refreshLeases()
+      if (event.type !== 'storage' || !event.key || event.key === LEASE_KEY || event.key === CONFIG_KEY) this.botStore.refreshLeases()
     },
     openBotDeck() {
       this.botDeckOpen = true

@@ -289,7 +289,7 @@ describe('导出按钮（Task 13 / §8.1.1）', () => {
   it('按钮在场；点击 → 本地 Blob + a.download=saigai-bot.config.js，产物含 env 占位不含明文 key', async () => {
     const { store, w } = setup()
     store.addProvider({ name: 'P1', baseUrl: 'https://x.test', apiKey: 'sk-DECK-SECRET-777' })
-    store.addBot({ name: 'A', roomId: 'setsubun', providerId: store.providers[0].id, model: 'm-1' })
+    store.addBot({ name: 'A', persona: '接待员', roomId: 'setsubun', providerId: store.providers[0].id, model: 'm-1' })
     await w.vm.$nextTick()
     const btn = w.find('.deck__export')
     expect(btn.exists()).toBe(true)
@@ -303,8 +303,35 @@ describe('导出按钮（Task 13 / §8.1.1）', () => {
       expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
       const text = await stub.blobHolder.blob.text()
       expect(text).toContain('export default {')
+      expect(text).toContain('ws://test')
       expect(text).toContain('process.env.KUO_LLM_KEY')
       expect(text).not.toContain('sk-DECK-SECRET-777') // A1：deck store 里的明文 key 绝不进导出物
+    } finally {
+      stub.restore()
+      stub.restoreClick()
+    }
+  })
+
+  it('rejects incomplete cards, sensitive server parameters and stale exports', async () => {
+    const { store, w } = setup()
+    store.addProvider({ id: 'p', baseUrl: 'https://example.invalid/v1', apiKey: 'test-only' })
+    store.addBot({ id: 'one', name: 'A', roomId: 'nebula', providerId: 'p', model: 'mock' })
+    await w.vm.$nextTick()
+    const stub = stubDownloadSurface()
+    try {
+      const click = () => w.get('.deck__export').trigger('click')
+      await click()
+      expect(w.text()).toContain('性格描述')
+      store.updateBot('one', { persona: 'helper' })
+      await w.get('.deck__server-url').setValue('wss://example.invalid/room?session=private')
+      await click()
+      expect(w.text()).toContain('查询参数')
+      await w.get('.deck__server-url').setValue('wss://example.invalid/ws')
+      const newer = setup().store
+      newer.updateBot('one', { budget: { requests: 1, limit: 0.01, input: 2, output: 8 } })
+      await click()
+      expect(w.text()).toContain('未下载旧版本')
+      expect(stub.downloads).toHaveLength(0)
     } finally {
       stub.restore()
       stub.restoreClick()
@@ -314,7 +341,7 @@ describe('导出按钮（Task 13 / §8.1.1）', () => {
   it('导出全程本地：点击一次 fetch/XHR.open/WebSocket/sendBeacon 都不许被碰到（§8.1.1 硬约束）', async () => {
     const { store, w } = setup()
     store.addProvider({ name: 'P1', baseUrl: 'https://x.test', apiKey: 'k' })
-    store.addBot({ name: 'A', roomId: 'setsubun', providerId: store.providers[0].id })
+    store.addBot({ name: 'A', persona: '接待员', model: 'm-1', roomId: 'setsubun', providerId: store.providers[0].id })
     await w.vm.$nextTick()
 
     const fetchSpy = vi.fn(() => {

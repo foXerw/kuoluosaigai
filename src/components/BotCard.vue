@@ -27,14 +27,24 @@
         输入 {{ bot.rt.session.promptTokens }} / 输出 {{ bot.rt.session.completionTokens }} ·
         发言 {{ bot.rt.session.messages }}
       </span>
-      <span class="bot-card__stat">小时余量 {{ hourLeft }}/{{ hourlyCap }}
+      <span v-if="hourlyCap == null" class="bot-card__stat">小时额度未知</span>
+      <span v-else-if="hourlyCap === 0" class="bot-card__stat">仅响应点名</span>
+      <span v-else class="bot-card__stat">普通发言小时余量 {{ hourLeft }}/{{ hourlyCap }}
         <meter aria-label="每小时发言剩余额度" min="0" :max="hourlyCap" :value="hourLeft" :low="hourlyCap * 0.2" :optimum="hourlyCap"></meter></span>
     </div>
 
     <p v-if="activeBudget" class="bot-card__hint">
       估算费用 {{ cost }} / {{ activeBudget.limit }} · 每次启动最多 {{ activeBudget.requests }} 次请求
     </p>
+    <p v-if="activeBudget?.dailyLimit || activeBudget?.monthlyLimit" class="bot-card__hint">
+      UTC 费用
+      <span v-if="activeBudget.dailyLimit"> · 今日 {{ bot.rt.spending?.today?.toFixed(5) ?? '—' }} / {{ activeBudget.dailyLimit }}</span>
+      <span v-if="activeBudget.monthlyLimit"> · 本月 {{ bot.rt.spending?.month?.toFixed(5) ?? '—' }} / {{ activeBudget.monthlyLimit }}</span>
+    </p>
+    <p v-if="budgetWarning" role="status" class="bot-card__hint">{{ budgetWarning }}</p>
+    <p v-if="bot.rt.spendingError" class="bot-card__error">用量未能持久保存，请检查存储和服务商账单。</p>
     <p v-if="budgetPending" class="bot-card__hint">预算已修改，重新启动后生效。</p>
+    <p v-if="!showWatch && bot.rt.attempts == null" class="bot-card__hint">此设备未提供预算和请求计数。</p>
     <p v-if="bot.rt.attempts" class="bot-card__hint">
       已请求 {{ bot.rt.attempts }} 次（含重试）
       <span v-if="bot.rt.lastLatencyMs != null"> · 最近成功耗时 {{ bot.rt.lastLatencyMs }} ms</span>
@@ -47,8 +57,17 @@
         {{ expanded ? '收起观战' : '展开观战' }}
       </button>
       <button class="bot-card__edit-toggle" @click="toggleEdit">{{ editing ? '取消编辑' : '编辑' }}</button>
-      <button class="bot-card__remove" @click="$emit('remove')">✕ 删除</button>
+      <button v-if="bot.rt.otherTab" class="bot-card__request-stop" :disabled="bot.rt.stopRequested"
+        @click="$emit('request-stop')">{{ bot.rt.stopRequested ? '等待对方停止…' : '请求另一页停止' }}</button>
+      <button ref="removeButton" class="bot-card__remove" :disabled="bot.rt.otherTab" @click="askRemove">✕ 删除</button>
     </footer>
+
+    <div v-if="confirming && !bot.rt.otherTab" class="bot-card__ops bot-card__confirm" role="group"
+      aria-label="确认删除机器人" @keydown.esc.stop.prevent="cancelRemove">
+      <span>确认{{ running ? '停止并' : '' }}删除「{{ bot.name }}」？</span>
+      <button ref="cancelButton" type="button" @click="cancelRemove">取消</button>
+      <button type="button" class="bot-card__confirm-remove" @click="confirmRemove">确认删除</button>
+    </div>
 
     <div v-if="expanded && showWatch" class="bot-card__watch">
       <div class="bot-card__frames">
@@ -63,7 +82,7 @@
     </div>
 
     <form v-if="editing" class="bot-card__edit" @submit.prevent="saveEdit">
-      <p v-if="running" class="bot-card__hint">&gt; 运行中：实例持创建时快照，保存后需重启才生效。</p>
+      <p v-if="running || bot.rt.otherTab" class="bot-card__hint">&gt; 运行中：实例持创建时快照，保存后需重启才生效。</p>
       <label>人格名 <input v-model="draft.name" class="bot-card__name-input" maxlength="12" /></label>
       <label>性格 <textarea v-model="draft.persona" class="bot-card__persona-input" rows="2"></textarea></label>
       <label>
@@ -89,7 +108,9 @@
           <label>输入单价 / 百万 tokens <input type="number" min="0" step="any" v-model.number="pricing.input"></label>
           <label>输出单价 / 百万 tokens <input type="number" min="0" step="any" v-model.number="pricing.output"></label>
           <label>请求次数上限（含重试）<input type="number" min="1" v-model.number="pricing.requests"></label>
-          <small>请用同一币种。估算达到上限后阻止下次调用，末次可能超额。每次启动重新计算。</small>
+          <label>每日费用上限（可选）<input type="number" min="0" step="any" v-model.number="pricing.dailyLimit"></label>
+          <label>每月费用上限（可选）<input type="number" min="0" step="any" v-model.number="pricing.monthlyLimit"></label>
+          <small>日、月额度按 UTC 结算，同一机器人重启后继续累计。请用同一币种。估算达到上限后阻止下次调用，末次可能超额。单次额度每次启动重新计算。</small>
         </template>
       </fieldset>
       <button :disabled="limitEnabled && !budgetValid" class="bot-card__save"  type="button" @click="saveEdit">保存</button>
@@ -121,10 +142,11 @@ export default {
     // P3c：远端观战缓冲不经过中继（dev-state 只有运行态），远端面板隐藏观战区
     showWatch: { type: Boolean, default: true },
   },
-  emits: ['start', 'stop', 'switch-room', 'clear-buffer', 'update', 'remove'],
+  emits: ['start', 'stop', 'request-stop', 'switch-room', 'clear-buffer', 'update', 'remove'],
   data() {
     return {
       expanded: false,
+      confirming: false,
       limitEnabled: false, pricing: {},
       editing: false,
       roomDraft: '',
@@ -132,12 +154,35 @@ export default {
     }
   },
   computed: {
-    budgetValid() { return validBudget(this.pricing) },
+    normalizedPricing() {
+      const prices = { ...this.pricing }
+      for (const key of ['dailyLimit', 'monthlyLimit']) {
+        if (prices[key] === '') delete prices[key]
+      }
+      return prices
+    },
+    budgetValid() { return validBudget(this.normalizedPricing) },
     activeBudget() {
       return 'activeBudget' in this.bot.rt ? this.bot.rt.activeBudget : this.bot.budget
     },
     budgetPending() {
-      return ['limit', 'requests', 'input', 'output'].some(k => this.activeBudget?.[k] !== this.bot.budget?.[k])
+      if (!this.showWatch) return this.bot.rt.budgetPending
+      return ['limit', 'requests', 'input', 'output', 'dailyLimit', 'monthlyLimit'].some(k => this.activeBudget?.[k] !== this.bot.budget?.[k])
+    },
+    budgetWarning() {
+      const budget = this.activeBudget
+      if (!budget) return ''
+      const { spending, attempts, session } = this.bot.rt
+      const caps = [
+        ['本月费用', spending?.month, budget.monthlyLimit],
+        ['今日费用', spending?.today, budget.dailyLimit],
+        ['本次费用', estimatedCost(budget, session), budget.limit],
+        ['请求次数', attempts, budget.requests],
+      ]
+      const reached = caps.find(([, used, limit]) => used >= limit)
+      if (reached) return reached[0] + '已达上限，下一次请求将被阻止。'
+      const near = caps.find(([, used, limit]) => used >= limit * 0.8)
+      return near ? near[0] + '已使用至少 80%，请留意剩余额度。' : ''
     },
     cost() { return estimatedCost(this.activeBudget, this.bot.rt.session).toFixed(5) },
     running() {
@@ -159,7 +204,8 @@ export default {
       return this.bot.rt.otherTab || !this.running
     },
     hourlyCap() {
-      return this.bot.hourlyBudget ?? RHYTHM_DEFAULTS.hourlyCap
+      if (!this.showWatch) return this.bot.hourlyBudget
+      return this.bot.rt.activeHourlyCap ?? this.bot.hourlyBudget ?? RHYTHM_DEFAULTS.hourlyCap
     },
     hourLeft() {
       return Math.max(0, this.hourlyCap - (this.bot.rt.hourCount || 0))
@@ -170,6 +216,18 @@ export default {
     },
   },
   methods: {
+    askRemove() {
+      this.confirming = true
+      this.$nextTick(() => this.$refs.cancelButton?.focus())
+    },
+    cancelRemove() {
+      this.confirming = false
+      this.$refs.removeButton?.focus()
+    },
+    confirmRemove() {
+      this.confirming = false
+      if (!this.bot.rt.otherTab) this.$emit('remove')
+    },
     confirmRoom() {
       const roomId = this.roomDraft.trim()
       if (!roomId) return
@@ -200,7 +258,7 @@ export default {
         model: this.draft.model,
         temperature: Number(this.draft.temperature),
         ...(this.showWatch && (this.limitEnabled || this.bot.budget)
-          ? { budget: this.limitEnabled ? { ...this.pricing } : null } : {}),
+          ? { budget: this.limitEnabled ? this.normalizedPricing : null } : {}),
       })
       this.editing = false
     },
@@ -313,6 +371,11 @@ export default {
   gap: 8px;
   flex-wrap: wrap;
 }
+.bot-card__confirm {
+  margin-top: 8px;
+  align-items: center;
+}
+.bot-card__confirm-remove,
 .bot-card__remove {
   border-color: #ff6b6b !important;
   color: #ff6b6b !important;
@@ -375,5 +438,16 @@ export default {
 .bot-card__hint {
   margin: 0;
   color: #ffb000;
+}
+@media (pointer: coarse), (max-width: 600px) {
+  .bot-card__ops button, .bot-card__room-go, .bot-card__save, .bot-card__clear {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 6px 10px;
+    font-size: 13px;
+  }
+  .bot-card__room { flex-wrap: wrap; }
+  .bot-card__edit fieldset { min-width: 0; }
+  .bot-card__edit input, .bot-card__edit select { max-width: 100%; }
 }
 </style>

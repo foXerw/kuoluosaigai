@@ -53,7 +53,7 @@
 // store.lifetime[id] 的那一刻凭空蒸发，直接吃 Q2「state 拥有账目」的承诺。
 
 import path from 'node:path'
-import { createDeck, createNullLease } from 'kuoluosaigai-bot-core'
+import { createDeck, createNullLease, budgetStatus } from 'kuoluosaigai-bot-core'
 import { diffConfigs, changedBotFields } from './converge.js'
 import { createRuntimeStore as createRuntimeStoreImpl, RUNTIME_FILE_NAME } from './runtime.js'
 import { createDeviceIdentity as createDeviceIdentityImpl } from './device.js'
@@ -535,6 +535,7 @@ export function createDaemonHost({
           status: b.rt.status,
           nick: b.rt.nick || b.nick || null,
           hourCount: b.rt.hourCount,
+          limits: budgetStatus(b),
           session: {
             promptTokens: b.rt.session.promptTokens,
             completionTokens: b.rt.session.completionTokens,

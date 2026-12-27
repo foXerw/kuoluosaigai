@@ -3,6 +3,18 @@ import { CONFIG_KEY, MAX_BOTS, SCHEMA_VERSION } from 'kuoluosaigai-bot-core'
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 const indexed = rows => new Map(rows.map(row => [row.id, row]))
 
+// Only the server assigns nick. A nickname write must neither invalidate
+// a takeover nor be rolled back when an older editor saves another field.
+function sameBot(a, b) {
+  if (!a || !b) return a === b
+  return equal({ ...a, nick: null }, { ...b, nick: null })
+}
+
+function sameRows(left, right, compare) {
+  const rows = indexed(right)
+  return left.length === rows.size && left.every(row => compare(row, rows.get(row.id)))
+}
+
 // Only this tab's edits belong in its write set. Keeping a separate local
 // baseline prevents a later usage flush from reverting another tab's changes.
 function mergeDeck(base, local, disk, conflict) {
@@ -18,8 +30,12 @@ function mergeDeck(base, local, disk, conflict) {
     const current = indexed(disk[key])
     for (const id of new Set([...before.keys(), ...after.keys()])) {
       const prev = before.get(id)
-      const next = after.get(id)
+      let next = after.get(id)
       const saved = current.get(id)
+      const isBot = key === 'bots'
+      if (isBot && prev && next && saved && prev.nick !== saved.nick) {
+        next = { ...next, nick: saved.nick }
+      }
       if (equal(prev, next) || equal(saved, next)) continue
       // Treat an endpoint and its key as one unit. A new bot must not be
       // silently associated with a different provider with the same id.
@@ -28,7 +44,8 @@ function mergeDeck(base, local, disk, conflict) {
       const inUse = key === 'providers' && !next && disk.bots.some(b => b.providerId === id &&
         !base.bots.some(old => old.id === b.id && old.providerId === id))
       const full = key === 'bots' && !prev && current.size >= MAX_BOTS
-      if (!equal(prev, saved) || providerChanged || inUse || full) {
+      const changed = isBot ? !sameBot(prev, saved) : !equal(prev, saved)
+      if (changed || providerChanged || inUse || full) {
         conflict()
         continue
       }
@@ -60,7 +77,28 @@ export function createDeckStorage(storage, setFlag, locks) {
   let original
   let pending
   let scheduled = false
-  const conflict = () => setFlag('storageConflict', true)
+  let saving
+  const conflict = () => {
+    setFlag('storageConflict', true)
+    return false
+  }
+
+  function current(matches) {
+    let raw
+    try {
+      raw = storage.getItem(CONFIG_KEY)
+    } catch {
+      setFlag('storageDegraded', true)
+      return !!storage.memoryOnly
+    }
+    if (raw === original) return true
+    try {
+      const disk = JSON.parse(raw)
+      return disk?.version === SCHEMA_VERSION && matches(disk)
+    } catch {
+      return false
+    }
+  }
 
   function flush() {
     if (!pending) return
@@ -88,6 +126,16 @@ export function createDeckStorage(storage, setFlag, locks) {
 
   return {
     memoryOnly: storage.memoryOnly,
+    readSpending(id) {
+      const raw = storage.getItem('kuoluosaigai:usage:v1:' + id)
+      if (raw == null) return null
+      const data = JSON.parse(raw)
+      if (!data) throw new Error('Unreadable usage record')
+      return data
+    },
+    writeSpending(id, totals) {
+      storage.setItem('kuoluosaigai:usage:v1:' + id, JSON.stringify(totals))
+    },
     getItem(key) {
       flush()
       original = storage.getItem(key)
@@ -96,27 +144,22 @@ export function createDeckStorage(storage, setFlag, locks) {
     remember(payload) {
       baseline = payload
     },
-    // Recheck after the lease wait, before launching with a possibly stale
-    // budget, endpoint or API key. Other bots' usage is irrelevant.
+    whenSaved: () => saving,
+    canExport() {
+      return current(disk => sameRows(baseline.bots, disk.bots, sameBot) &&
+        sameRows(baseline.providers, disk.providers, equal)) || conflict()
+    },
+    isPresent(id) {
+      return current(disk => disk.bots.some(b => b.id === id))
+    },
     canStart(id) {
-      flush()
-      let raw
-      try {
-        raw = storage.getItem(CONFIG_KEY)
-      } catch {
-        setFlag('storageDegraded', true)
-        return true
-      }
-      if (raw === original) return true
-      try {
-        const disk = JSON.parse(raw)
+      if (pending) return false
+      return current(disk => {
         const bot = baseline.bots.find(b => b.id === id)
         const provider = p => p.id === bot.providerId
-        if (disk.version === SCHEMA_VERSION && equal(bot, disk.bots.find(b => b.id === id)) &&
-          equal(baseline.providers.find(provider), disk.providers.find(provider))) return true
-      } catch { /* invalid external edit */ }
-      conflict()
-      return false
+        return !!bot && sameBot(bot, disk.bots.find(b => b.id === id)) &&
+          equal(baseline.providers.find(provider), disk.providers.find(provider))
+      }) || conflict()
     },
     setItem(key, raw) {
       pending = JSON.parse(raw)
@@ -131,7 +174,7 @@ export function createDeckStorage(storage, setFlag, locks) {
       // Serialize cooperating tabs on secure origins. On pagehide flush
       // synchronously as the browser may discard queued callbacks.
       try {
-        locks.request(key, save).catch(save)
+        saving = locks.request(key, save).catch(save)
       } catch {
         save()
       }

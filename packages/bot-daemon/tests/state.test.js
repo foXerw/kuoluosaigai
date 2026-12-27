@@ -290,3 +290,57 @@ describe('目录与文件归属', () => {
     expect(fs.existsSync(path.join(dir, 'state.json'))).toBe(false)
   })
 })
+
+describe('persistent per-bot spending', () => {
+  const budget = { limit: 1, input: 2, output: 8, requests: 20, dailyLimit: 0.0003, monthlyLimit: 0.0006 }
+
+  function run(dir, day) {
+    const storage = createFileStateStore({ dir })
+    let spending
+    const deck = createDeck({
+      storage, now: () => Date.parse(day),
+      deps: { createRunner(o) {
+        spending = o.spending
+        return { start() {}, stop() {} }
+      } },
+    })
+    if (!deck.bots.length) deck.addBot({ id: 'test', name: 'Nova', budget })
+    else deck.updateBot('test', { budget })
+    return deck.startBot('test').then(() => {
+      deck.dispose()
+      return spending
+    })
+  }
+
+  it('retains daily and monthly costs across restarts, and rolls over in UTC', async () => {
+    const dir = freshDir()
+    const usage = { promptTokens: 118, completionTokens: 13 }
+    const initial = await run(dir, '2026-05-30T23:55:00Z')
+    expect(initial.inspect().reason).toBeUndefined()
+    initial.record(usage)
+    const sameDay = await run(dir, '2026-05-30T23:56:00Z')
+    expect(sameDay.inspect().reason).toContain('今日')
+    const nextDay = await run(dir, '2026-05-31T00:00:00Z')
+    expect(nextDay.inspect().reason).toBeUndefined()
+    expect(nextDay.inspect().totals.today).toBe(0)
+    expect(nextDay.inspect().totals.month).toBeCloseTo(0.00034, 9)
+    nextDay.record(usage)
+    expect((await run(dir, '2026-05-31T01:00:00Z')).inspect().reason).toContain('本月')
+    const nextMonth = await run(dir, '2026-06-01T00:00:00Z')
+    expect(nextMonth.inspect().totals).toMatchObject({ today: 0, month: 0, promptTokens: 236, completionTokens: 26 })
+    expect(fs.readFileSync(path.join(dir, 'state.json.test.usage.json'), 'utf8')).not.toContain('Nova')
+  })
+
+  it('blocks unpriced calls across a restart and preserves an unreadable record', async () => {
+    const dir = freshDir()
+    const date = '2026-05-01T01:02:03Z'
+    const tracker = await run(dir, date)
+    tracker.record({ promptTokens: 1, completionTokens: 0 })
+    expect((await run(dir, date)).inspect().reason).toContain('缺少用量')
+    const file = path.join(dir, 'state.json.test.usage.json')
+    fs.writeFileSync(file, '{')
+    const blocked = await run(dir, date)
+    expect(blocked.inspect().reason).toContain('暂停调用')
+    expect(fs.readFileSync(file, 'utf8')).toBe('{')
+  })
+})

@@ -123,6 +123,33 @@ function parseDocOrNull(text) {
 export function createFileStateStore({ dir, fileName = 'state.json' }) {
   const filePath = path.join(dir, fileName)
   const tmpPath = filePath + '.tmp'
+  // Usage survives a restart or bot deletion. No credentials or prompts.
+  function spendingFile(id) {
+    if (!/^[a-z0-9-]{1,32}$/.test(id)) throw new Error('Invalid bot id')
+    return filePath + '.' + id + '.usage.json'
+  }
+  function readSpending(id) {
+    try {
+      const record = JSON.parse(fs.readFileSync(spendingFile(id), 'utf8'))
+      if (!record) throw new Error('Unreadable usage record')
+      return record
+    } catch (err) {
+      if (err.code === 'ENOENT') return null
+      throw err
+    }
+  }
+  function writeSpending(id, totals) {
+    fs.mkdirSync(dir, { recursive: true })
+    const target = spendingFile(id)
+    const tmp = target + '.tmp'
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(totals), { mode: 0o600 })
+      fs.renameSync(tmp, target)
+    } finally {
+      fs.rmSync(tmp, { force: true })
+    }
+  }
+
   let lastDoc = null // 上次成功写入的完整文档（含 orphans）内存副本；null → 读盘为基准
 
   function baseline() {
@@ -246,6 +273,8 @@ export function createFileStateStore({ dir, fileName = 'state.json' }) {
     setItem,
     removeItem,
     readOrphans,
+    readSpending,
+    writeSpending,
     path: filePath,
   }
 }

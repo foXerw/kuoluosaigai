@@ -69,3 +69,10 @@ saigai-bot revoke --all    # 撤销所有已配对浏览器，并轮换本机设
 - 小时计数不跨重启持久；`quietHours` / `globalHourlyMessages` 是主要成本刹车。
 - `rpc.json` 控制面只绑 `127.0.0.1`；不要把它或数据目录暴露到公网。
 - API key 不会写进 `state.json`，也不会发往聊天服务器。
+
+
+### 跨重启费用保护
+
+每个机器人可单独设置 `budget`。例如 `{ requests: 50, limit: 1, input: 2, output: 8, dailyLimit: 3, monthlyLimit: 20 }`，单价按每百万 token 计，费用使用同一币种。`requests` 包含重试，`limit` 和次数按每次启动计算。可选的日、月上限按 UTC 和机器人 ID 统计，重启仍保留。热重载修改预算后，需要重启该机器人。远程面板显示当前实际额度与待生效提示。
+
+`state.json.<机器人 ID>.usage.json` 只记录用量、费用及周期状态，备份时请一起保存。启用日或月限额时，记录损坏会暂停新调用，请先停止常驻进程、核对服务商账单并恢复记录。最后一次请求可能使费用超过本地估算上限，严格上限请在服务商处配置。

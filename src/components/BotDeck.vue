@@ -67,6 +67,7 @@
           :providers="store.providers"
           @start="store.startBot(bot.id)"
           @stop="store.stopBot(bot.id)"
+          @request-stop="store.requestStop(bot.id)"
           @switch-room="(rid) => store.switchBotRoom(bot.id, rid)"
           @clear-buffer="store.clearBotBuffer(bot.id)"
           @update="(patch) => store.updateBot(bot.id, patch)"
@@ -116,11 +117,20 @@
 
       <section class="deck__sec">
         <h3 class="deck__sec-title">&gt; EXPORT</h3>
-        <p v-if="multipleModels" class="deck__warn">
-          常驻端每份配置只使用一个服务商和模型。导出后请核对每个机器人的模型和单价。
-        </p>
+        <label class="deck__target">常驻端连接的聊天服务器
+          <input v-model.trim="targetUrl" class="deck__server-url" spellcheck="false" placeholder="wss://chat.example.com" />
+        </label>
+        <p v-if="endpointWarning" class="deck__warn">{{ endpointWarning }}</p>
+        <label v-if="groups.length > 1" class="deck__target">按服务商和模型分别导出
+          <select v-model="groupId" class="deck__export-group">
+            <option value="">请选择一组</option>
+            <option v-for="g in groups" :key="g.id" :value="g.id">
+              {{ g.provider?.name || '未选服务商' }} · {{ g.model || '未选模型' }} · {{ g.bots.map(b => b.name).join('、') }}
+            </option>
+          </select>
+        </label>
         <p v-if="exportError" role="alert" class="deck__errline">{{ exportError }}</p>
-        <button class="deck__export" type="button" @click="exportConfig">⇩ 导出 saigai-bot.config.js</button>
+        <button class="deck__export" :disabled="store.saving || !groups.length" type="button" @click="exportConfig">⇩ 导出 saigai-bot.config.js</button>
         <p class="deck__note">&gt; 仅在本机内存里生成文件并触发下载，全程无任何网络请求；API key 写成 process.env.KUO_LLM_KEY 占位，明文 key 不进文件（A1/§8.1.1）。</p>
       </section>
 
@@ -145,7 +155,7 @@ import { MAX_BOTS, PROVIDER_PRESETS } from '../bots/store'
 // R18(2)：新建表单的拟人参数默认取 core 权威常量——写死字面量会让 core 默认日后改动
 // 传不到 UI 新建的 bot（表单初值作为显式值流进 addBot，绕开 normalizeCfg 缺省）。
 import { DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE } from 'kuoluosaigai-bot-core'
-import { buildConfigFile } from '../bots/export'
+import { buildConfigFile, exportGroups, exportEndpoint, checkExport } from '../bots/export'
 import { LEASE_KEY } from '../bots/lease'
 import { PUBLIC_ROOM_IDS } from '../theme/channels'
 
@@ -185,12 +195,25 @@ export default {
       },
       createError: '',
       exportError: '',
+      groupId: '',
+      targetUrl: exportEndpoint(this.store.serverUrl),
       provError: '', // 终审 #9：provider 删除被拒时的行内提示
     }
   },
   computed: {
-    multipleModels() {
-      return new Set(this.store.bots.map(b => JSON.stringify([b.providerId, b.model]))).size > 1
+    groups() {
+      return exportGroups(this.store.providers, this.store.bots)
+    },
+    endpointWarning() {
+      if (!exportEndpoint(this.targetUrl)) return '请确认常驻端可访问的聊天服务器地址。'
+      if (exportEndpoint(this.targetUrl) !== exportEndpoint(this.store.serverUrl)) {
+        return '此地址与当前聊天服务器不同，导出前请核对。'
+      }
+      if (/[?#@]/.test(this.store.serverUrl)) return '已移除凭据或临时参数，请核对目标地址。'
+      if (['localhost', '127.0.0.1', '[::1]'].includes(new URL(this.targetUrl).hostname)) {
+        return '这是本机地址。若常驻端运行在另一台设备，请改成它能访问的地址。'
+      }
+      return ''
     },
     atMax() {
       return this.store.bots.length >= MAX_BOTS
@@ -274,15 +297,19 @@ export default {
     // 产物只进 Blob 再走 a.download 触发浏览器本地存盘，不碰 fetch/XHR/WebSocket。
     // apiKey 由序列化器统一写 process.env.KUO_LLM_KEY 占位（A1），store 里的明文 key
     // 在 buildConfigFile 层就没有导出面。
-    exportConfig() {
-      let text
+    async exportConfig() {
       this.exportError = ''
-      try {
-        text = buildConfigFile({ providers: this.store.providers, bots: this.store.bots })
-      } catch (e) {
-        this.exportError = '无法导出，请检查机器人的预算和配置。'
+      if (this.store.saving) await this.store.whenSaved()
+      if (!this.store.canExport()) {
+        this.exportError = '配置已在其他页面修改，未下载旧版本。请保留本页修改并刷新后导出。'
         return
       }
+      const group = this.groups.length === 1 ? this.groups[0] : this.groups.find(g => g.id === this.groupId)
+      this.exportError = checkExport(group, this.targetUrl)
+      if (this.exportError) return
+      const text = buildConfigFile({
+        providers: [group.provider], bots: group.bots, serverUrl: this.targetUrl,
+      })
       const blob = new Blob([text], { type: 'text/javascript;charset=utf-8' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -376,11 +403,18 @@ export default {
 .deck__preset:hover {
   border-color: var(--app-color, #39ff14);
 }
+.deck__target,
 .deck__pform,
 .deck__bform {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.deck__target {
+  margin-bottom: 12px;
+}
+.deck__target select {
+  max-width: 100%;
 }
 .deck__pform {
   flex-direction: row;
@@ -490,5 +524,12 @@ export default {
 }
 .deck__nav-btn--on {
   background: rgba(57, 255, 20, 0.18);
+}
+@media (pointer: coarse), (max-width: 600px) {
+  .deck button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .deck__prov-del { margin-inline-start: 6px; }
 }
 </style>

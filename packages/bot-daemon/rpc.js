@@ -409,6 +409,9 @@ function statusRender(o, snap, dataDir) {
           (b.nick || '(未定)') +
           ' | 小时计数 ' +
           (Number.isFinite(b.hourCount) ? b.hourCount : '?') +
+          (b.limits ? '/' + b.limits.hourlyCap + ' | 请求 ' + b.limits.attempts +
+            (b.limits.budget ? '/' + b.limits.budget.requests + ' | 费用上限 ' + b.limits.budget.limit : '') +
+            (b.limits.pending ? ' | 额度变更待重启机器人' : '') : '') +
           ' | 会话 p' +
           (s.promptTokens !== undefined ? s.promptTokens : '?') +
           '/c' +

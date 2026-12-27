@@ -11,7 +11,7 @@
 // 缺席断言必须由真 deck 对象驱动，否则钉的是小说——Task 3 的 {12,6} 同类缺陷）、
 // 转义策略（persona 自由文本含反引号/${}/引号/换行/反斜杠）、bot 自造 id 的稳定 slug 补齐。
 import { describe, it, expect, afterEach } from 'vitest'
-import { buildConfigFile } from '../src/bots/export'
+import { buildConfigFile, exportEndpoint, exportGroups, checkExport } from '../src/bots/export'
 import { createBotStore } from '../src/bots/store'
 import { DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE } from 'kuoluosaigai-bot-core'
 
@@ -227,4 +227,22 @@ it('keeps distinct 32-character ids when normalized slugs collide', () => {
   const ids = evalConfigText(buildConfigFile({ bots })).bots.map(b => b.id)
   expect(new Set(ids).size).toBe(3)
   expect(ids.every(id => BOT_ID_RE.test(id))).toBe(true)
+})
+
+it('retains the endpoint path, strips private parameters, and separates model groups', () => {
+  expect(exportEndpoint('wss://user:secret@chat.example/ws?token=private#part')).toBe('wss://chat.example/ws')
+  expect(exportEndpoint('https://example.invalid')).toBe('')
+  const providers = [{ id: 'a', baseUrl: 'https://a.test/v1' }, { id: 'b', baseUrl: 'https://b.test/v1' }]
+  const bots = ['a', 'a', 'b'].map((providerId, i) => ({
+    id: 'test-' + i, name: 'Test', persona: 'helper', providerId, roomId: 'nebula', model: 'model-' + (i % 2),
+  }))
+  const groups = exportGroups(providers, bots)
+  expect(groups).toHaveLength(3)
+  for (const group of groups) {
+    expect(checkExport(group, 'wss://chat.example/ws')).toBe('')
+    const file = evalConfigText(buildConfigFile({ serverUrl: 'wss://chat.example/ws', providers: [group.provider], bots: group.bots }))
+    expect(file.provider.model).toBe(group.model)
+    expect(file.provider.baseUrl).toBe(group.provider.baseUrl)
+    expect(file.bots).toHaveLength(1)
+  }
 })

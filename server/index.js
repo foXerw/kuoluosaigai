@@ -190,11 +190,20 @@ export function createServer(opts = {}) {
     }
     // Two overlapping witnesses let the client retain more corroborated
     // history. Distribute the remaining slots across peers with live messages.
-    const balanced = (a, b) => (a.since === total) - (b.since === total) ||
-      a.load - b.load || a.peer.historyAsked - b.peer.historyAsked
+    const byLoad = (a, b) => a.load - b.load || a.peer.historyAsked - b.peer.historyAsked
+    const balanced = (a, b) => (a.since === total) - (b.since === total) || byLoad(a, b)
     peers.sort((a, b) => a.since - b.since || balanced(a, b))
     const selected = peers.splice(0, Math.min(2, max))
-    if (selected.length < max) selected.push(...peers.sort(balanced).slice(0, max - selected.length))
+    if (selected.length < max) {
+      // Preserve the next overlapping pair for a later request. A third
+      // vote with a shorter live window can corroborate recent messages
+      // without spending the only two remaining long histories.
+      const reserve = peers.length >= 3 && peers[1].since < peers[2].since
+        ? new Set(peers.slice(0, 2)) : null
+      const spare = (a, b) => (a.since === total) - (b.since === total) ||
+        (reserve && (reserve.has(a) - reserve.has(b))) || byLoad(a, b)
+      selected.push(...peers.sort(spare).slice(0, max - selected.length))
+    }
     const data = JSON.stringify({ type: 'history-req', roomId, from })
     for (const { ws, peer } of selected) {
       peer.historyPending.delete(from) // a requester may have left and rejoined

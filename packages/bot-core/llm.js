@@ -33,6 +33,18 @@ function classifyStatus(status) {
   return null
 }
 
+// A billable completion can have no displayable text (e.g. output limit).
+// Keep only normalized counts, never the provider body or headers.
+function invalidCompletion(detail, usage) {
+  const error = new LlmError('bad-response', detail)
+  error.usage = usage
+  return error
+}
+
+function tokenCount(n) {
+  return Number.isSafeInteger(n) && n > 0 ? n : 0
+}
+
 /** 从 2xx 响应解析出 { text, promptTokens, completionTokens }；畸形一律 bad-response。 */
 async function parseResponse(res) {
   const kind = classifyStatus(res.status)
@@ -41,19 +53,18 @@ async function parseResponse(res) {
   let data
   try {
     data = await res.json()
-  } catch (err) {
-    throw new LlmError('bad-response', err && err.name ? String(err.name) : '响应非 JSON')
+  } catch {
+    throw invalidCompletion('响应非 JSON', { promptTokens: 0, completionTokens: 0 })
+  }
+  const usage = {
+    promptTokens: tokenCount(data?.usage?.prompt_tokens),
+    completionTokens: tokenCount(data?.usage?.completion_tokens),
   }
   const content = data?.choices?.[0]?.message?.content
   if (typeof content !== 'string' || content.trim() === '') {
-    throw new LlmError('bad-response', 'choices/content 畸形')
+    throw invalidCompletion('choices/content 畸形', usage)
   }
-  const usage = data?.usage || {}
-  return {
-    text: content.trim(),
-    promptTokens: Number.isSafeInteger(usage.prompt_tokens) && usage.prompt_tokens > 0 ? usage.prompt_tokens : 0,
-    completionTokens: Number.isSafeInteger(usage.completion_tokens) && usage.completion_tokens > 0 ? usage.completion_tokens : 0,
-  }
+  return { text: content.trim(), ...usage }
 }
 
 /** 单次请求：AbortController 控超时；fetch 抛出时 AbortError→timeout、其余→network。 */

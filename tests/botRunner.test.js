@@ -111,6 +111,7 @@ function makeRunner(opts = {}) {
     WebSocketImpl: StubSocket,
     fetchImpl,
     canRun: opts.canRun,
+    spending: opts.spending,
     onLateUsage: opts.onLateUsage,
     onDiagnostic: opts.onDiagnostic,
     onState: (p) => patches.push(p),
@@ -209,6 +210,47 @@ describe('createBotRunner', () => {
     expect(ctx.fetchImpl).not.toHaveBeenCalled()
     expect(ctx.sleepQ).toHaveLength(0)
     expect(ctx.runner.getState().status).toBe('open')
+  })
+
+  it.each(['   ', null, undefined])('charges a 2xx with unusable content %s before the next request', async content => {
+    const budget = { requests: 10, input: 2, output: 8, limit: 0.0003 }
+    const fetchImpl = vi.fn(async () => llmOk(content, { prompt_tokens: 118, completion_tokens: 13 }))
+    const ctx = makeRunner({ bot: { budget }, rng: always(0), sleepMode: 'auto', fetchImpl })
+    const socket = land(ctx)
+    socket.emit(msgFrame())
+    await flush()
+    ctx.setT(121000)
+    socket.emit(msgFrame({ text: 'Nova' }))
+    await flush()
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(ctx.runner.getState().session).toEqual({ promptTokens: 118, completionTokens: 13, messages: 0 })
+    expect(framesOf(socket).some(f => f.type === 'message')).toBe(false)
+    expect(ctx.runner.getState().status).toBe('error')
+  })
+
+  it('accounts for the late usage of an empty successful response after stop', async () => {
+    const response = deferred()
+    const onLateUsage = vi.fn()
+    const ctx = makeRunner({ rng: always(0), sleepMode: 'auto', onLateUsage,
+      fetchImpl: vi.fn(() => response.promise) })
+    const socket = land(ctx)
+    socket.emit(msgFrame())
+    await flush()
+    ctx.runner.stop()
+    response.resolve(llmOk(''))
+    await flush()
+    expect(onLateUsage).toHaveBeenCalledExactlyOnceWith({ promptTokens: 11, completionTokens: 7 })
+    expect(ctx.runner.getState().session.promptTokens).toBe(0)
+  })
+
+  it('refuses a request before fetch when the prior run reached the monthly budget', async () => {
+    const budget = { requests: 10, input: 2, output: 8, limit: 1, monthlyLimit: 2 }
+    const ctx = makeRunner({ bot: { budget }, rng: always(0), sleepMode: 'auto',
+      spending: { inspect: () => ({ reason: '本月费用额度已用完' }) } })
+    land(ctx).emit(msgFrame())
+    await flush()
+    expect(ctx.fetchImpl).not.toHaveBeenCalled()
+    expect(ctx.runner.getState().status).toBe('error')
   })
 
   it('records one charge after stop without publishing a message or a session patch', async () => {

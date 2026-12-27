@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { createServer } from '../server/index.js'
 import { createBotRunner } from '../packages/bot-core/index.js'
+import { loadConfig, validateConfig } from '../packages/bot-daemon/config.js'
 
 async function enterRoom(browser, errors, port, width, room = 'nebula') {
   const page = await browser.newPage({ viewport: { width, height: 840 }, reducedMotion: 'reduce' })
@@ -257,10 +258,10 @@ test('an idle tab preserves the deck and a lease transfer stops the old backgrou
   await a.getByText('RUNNING', { exact: true }).waitFor()
   await a.locator('.deck__close').click()
   await a.waitForFunction(key => !!JSON.parse(localStorage.getItem(key)).bots[0].nick, config)
-  await b.reload()
-  await b.locator('.boot__hint').click()
-  await b.locator('.shell__botdeck').click()
+  // B predates the first nick assignment. There must be no reload here.
+  await b.locator('.bot-card__request-stop').waitFor()
   assert.equal(await b.locator('.bot-card__start').isDisabled(), true)
+  assert.equal(await b.locator('.bot-card__remove').isDisabled(), true)
   // Age just the heartbeat to exercise takeover without a minute-long sleep.
   await b.locator('.deck__close').click()
   await b.evaluate(key => {
@@ -274,5 +275,79 @@ test('an idle tab preserves the deck and a lease transfer stops the old backgrou
   await a.locator('.shell__botdeck').click()
   await a.getByText('STOPPED', { exact: true }).waitFor()
   assert.equal(await a.locator('.bot-card__start').isDisabled(), true)
+  await a.locator('.bot-card__request-stop').click()
+  await b.getByText('STOPPED', { exact: true }).waitFor()
+  await a.locator('.bot-card__remove').click()
+  await a.locator('.bot-card__confirm button').first().press('Escape')
+  assert.equal(await a.locator('.bot-card').count(), 1)
+  await a.locator('.bot-card__remove').click()
+  await a.locator('.bot-card__confirm-remove').click()
+  await a.waitForFunction(key => !JSON.parse(localStorage.getItem(key)).bots.length, config)
+  assert.equal(await a.evaluate(key => Object.keys(JSON.parse(localStorage.getItem(key))).length, lease), 0)
+  assert.deepEqual(errors, [])
+})
+
+test('mobile downloads use the actual server, satisfy daemon validation and reject stale budgets', { timeout: 45000 }, async t => {
+  const { browser, errors, origin, url } = await isolatedChat(t, 2)
+  const ctx = await browser.newContext({ viewport: { width: 320, height: 668 }, reducedMotion: 'reduce' })
+  ctx.setDefaultTimeout(10000)
+  const key = 'kuoluosaigai:bots:v1'
+  const config = {
+    version: 1, providers: [{ id: 'p', name: 'local', apiKey: 'not-exported', baseUrl: origin + '/v1' }],
+    bots: [{ id: 'nova', name: 'Nova', persona: '', model: 'test', providerId: 'p', roomId: 'nebula' }],
+  }
+  async function panel(seed) {
+    const p = await ctx.newPage()
+    p.on('pageerror', e => errors.push(e.message))
+    await p.goto(origin)
+    if (seed) {
+      await p.evaluate(([k, v]) => localStorage.setItem(k, JSON.stringify(v)), [key, config])
+      await p.reload()
+    }
+    await p.locator('.boot__hint').click()
+    await p.locator('.shell__botdeck').click()
+    return p
+  }
+  const a = await panel(true)
+  const b = await panel(false)
+  await a.locator('.deck__export').click()
+  await a.getByText(/Nova 请检查性格描述/).waitFor()
+  await a.locator('.bot-card__edit-toggle').click()
+  await a.locator('.bot-card__persona-input').fill('helper')
+  await a.locator('.bot-card__edit input[type=checkbox]').check()
+  const fields = a.locator('.bot-card__edit input[type=number]')
+  for (const [i, n] of ['0.01', '2', '8', '1', '0.03', '0.5'].entries()) await fields.nth(i).fill(n)
+  for (const selector of ['.bot-card__stop', '.bot-card__remove', '.bot-card__save']) {
+    assert.ok((await a.locator(selector).boundingBox()).height >= 44)
+  }
+  assert.ok(await a.locator('.deck__body').evaluate(el => el.scrollWidth <= el.clientWidth))
+  await a.locator('.bot-card__save').click()
+  await a.waitForFunction(k => JSON.parse(localStorage.getItem(k)).bots[0].budget?.requests === 1, key)
+  let staleDownloads = 0
+  b.on('download', () => staleDownloads++)
+  await b.locator('.deck__export').click()
+  await b.getByText(/未下载旧版本/).waitFor()
+  assert.equal(staleDownloads, 0)
+  const downloaded = a.waitForEvent('download')
+  await a.locator('.deck__export').click()
+  const file = await downloaded
+  const folder = await mkdtemp(join(tmpdir(), 'kuo-config-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const name = join(folder, 'saigai-bot.config.mjs')
+  await file.saveAs(name)
+  const original = process.env.KUO_LLM_KEY
+  try {
+    process.env.KUO_LLM_KEY = 'injected-test-key'
+    const result = validateConfig(await loadConfig(name))
+    assert.equal(result.ok, true, JSON.stringify(result.errors))
+    assert.equal(result.cfg.provider.apiKey, 'injected-test-key')
+    assert.equal(result.cfg.serverUrl, url)
+    assert.deepEqual(result.cfg.bots[0].budget, {
+      limit: 0.01, input: 2, output: 8, requests: 1, dailyLimit: 0.03, monthlyLimit: 0.5,
+    })
+  } finally {
+    if (original === undefined) delete process.env.KUO_LLM_KEY
+    else process.env.KUO_LLM_KEY = original
+  }
   assert.deepEqual(errors, [])
 })

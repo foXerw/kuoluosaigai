@@ -99,6 +99,7 @@ export function createBotRunner({
   fetchImpl = globalThis.fetch,
   canRun = () => true,
   onLateUsage,
+  spending,
   onDiagnostic,
   onState,
   onEvent,
@@ -137,9 +138,36 @@ export function createBotRunner({
       stop(unpriced ? '缺少用量，预算保护已暂停调用' : '本次运行的费用或请求额度已用完，请检查预算', true)
       throw new Error('Budget guard')
     }
+    if (budget?.dailyLimit || budget?.monthlyLimit) {
+      const limit = spending?.inspect()
+      if (!limit || limit.reason) {
+        stop(limit?.reason || '未配置跨重启用量存储，已暂停调用', true)
+        throw new Error('Period budget guard')
+      }
+      onDiagnostic?.({ spending: limit.totals })
+    }
     requests++
     onDiagnostic?.({ attempts: requests })
   }
+  // Each settled HTTP success owns exactly one charge, even if the reply
+  // cannot be displayed, the room changed or the runner has since stopped.
+  function accountCompletion({ promptTokens, completionTokens }) {
+    const usage = { promptTokens, completionTokens }
+    const totals = spending?.record(usage)
+    if (started && spending) onDiagnostic?.({ spending: totals, spendingError: !totals })
+    if (!started) {
+      onLateUsage?.(usage)
+      return
+    }
+    if (budget && (!promptTokens || !completionTokens)) unpriced = true
+    session = {
+      ...session,
+      promptTokens: session.promptTokens + promptTokens,
+      completionTokens: session.completionTokens + completionTokens,
+    }
+    patch({ session: { ...session } })
+  }
+
   let nick = typeof bot.nick === 'string' && bot.nick ? bot.nick : null
   let selfId = null
 
@@ -391,6 +419,7 @@ export function createBotRunner({
         // Q7：两类都上报观测端口（fatal 布尔区分）——静默放弃正是 24/7 daemon 的
         // 「哑巴 bot」盲区。非 LlmError 异常（含畸形输入兜底）不发事件：kind/message
         // 契约只认 LlmError，不拼其 detail/响应体/请求配置（红线 B9/A3 不许 widening）。
+        if (err instanceof LlmError && err.usage) accountCompletion(err.usage)
         if (!started) return
         if (err instanceof LlmError) {
           onDiagnostic?.({ lastErrorKind: err.kind })
@@ -400,23 +429,9 @@ export function createBotRunner({
         }
         return
       }
-      // A room change invalidates the reply, not the paid completion. Publish
-      // one counter for budget enforcement, the session and the deck totals.
-      if (!started) {
-        // Only the single settled promise owns this charge, never a state replay.
-        onLateUsage?.({ promptTokens: res.promptTokens, completionTokens: res.completionTokens })
-        return
-      }
+      accountCompletion(res)
+      if (!started) return
       onDiagnostic?.({ lastLatencyMs: Math.max(0, now() - requestedAt), lastErrorKind: null })
-      if (budget && (res.promptTokens <= 0 || res.completionTokens <= 0)) unpriced = true
-      // token 用量按「一次成功的 LLM 调用」记一次——沉默/空回复同样产生真实花费，
-      // 不能因为没发消息就漏记（messages 才按实际发出的条数逐条累加）。
-      session = {
-        ...session,
-        promptTokens: session.promptTokens + res.promptTokens,
-        completionTokens: session.completionTokens + res.completionTokens,
-      }
-      patch({ session: { ...session } })
       if (epoch !== roomEpoch) return
 
       let segments

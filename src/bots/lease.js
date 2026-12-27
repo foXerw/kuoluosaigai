@@ -108,13 +108,23 @@ export function createTabLease({
     const after = readTable()
     if (after === null) return true
     const rechecked = after[botId]
-    return rechecked?.tabId === tabId
+    return rechecked?.tabId === tabId && !rechecked.stopRequested
   }
 
   // 过期只允许接管。尚未被接管的持有者可以继续续约。
   function owns(botId) {
     const entry = readTable()?.[botId]
-    return entry ? entry.tabId === tabId : degraded
+    return entry ? entry.tabId === tabId && !entry.stopRequested : degraded
+  }
+
+  // A stop request belongs to this holder only. The owner acknowledges
+  // it by stopping the runner and removing its own lease.
+  function requestStop(botId) {
+    const table = readTable()
+    const entry = table?.[botId]
+    if (!entry || entry.tabId === tabId) return false
+    entry.stopRequested = true
+    return writeTable(table)
   }
 
   /** 刷新本 tab 条目的 ts；条目不存在或已易主则不写。 */
@@ -166,6 +176,7 @@ export function createTabLease({
     releaseAll,
     heartbeat,
     owns,
+    requestStop,
     isHeldElsewhere,
     get degraded() {
       return degraded

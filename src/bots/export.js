@@ -28,7 +28,7 @@
 // 转义策略（单一且钉死）：所有字符串值走 JSON.stringify——JSON 双引号串是合法 JS 字面量，
 // 反引号与 ${...} 在双引号内无插值语义，换行/引号/反斜杠转义为 \n \" \\，产物恒可解析。
 // core 权威缺省（R41 对照值）——与 BotDeck.vue R18(2) 同一来源，本文件不得抄字面量。
-import { DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE, RHYTHM_DEFAULTS, validBudget } from 'kuoluosaigai-bot-core'
+import { DEFAULT_CHATTINESS, DEFAULT_TEMPERATURE, RHYTHM_DEFAULTS, validBudget, botFieldErrors } from 'kuoluosaigai-bot-core'
 //
 // 已知取舍（daemon Cfg 只有一数 provider）：多个 provider 被不同 bot 引用时，取**首个被
 // 引用者**（providers 数组序），provider.model 取首个引用它的 bot 的 model；未被引用的
@@ -113,8 +113,8 @@ function botLine(bot, index, taken) {
   if (hourlyBudget !== null) parts.push(hourlyBudget)
   if (bot.budget != null) {
     if (!validBudget(bot.budget)) throw new TypeError('预算无效，请先检查费用上限、单价和请求次数。')
-    const { limit, input, output, requests } = bot.budget
-    parts.push('budget: ' + JSON.stringify({ limit, input, output, requests }))
+    const { limit, input, output, requests, dailyLimit, monthlyLimit } = bot.budget
+    parts.push('budget: ' + JSON.stringify({ limit, input, output, requests, dailyLimit, monthlyLimit }))
   }
   const rawPrompt = typeof bot.rawPrompt === 'string' && bot.rawPrompt !== '' ? bot.rawPrompt : null
   if (rawPrompt !== null) parts.push('rawPrompt: ' + q(rawPrompt))
@@ -170,4 +170,59 @@ export function buildConfigFile({ providers = [], bots = [], deviceName = 'brows
   }
   lines.push('  ],', '}', '')
   return lines.join('\n')
+}
+
+// Never copy URL credentials, query tokens or fragments into a downloaded file.
+export function exportEndpoint(value, websocket = true) {
+  try {
+    const url = new URL(value)
+    const protocols = websocket ? ['ws:', 'wss:'] : ['http:', 'https:']
+    if (!protocols.includes(url.protocol)) return ''
+    return url.origin + (url.pathname === '/' ? '' : url.pathname)
+  } catch {
+    return ''
+  }
+}
+
+function safeTarget(value, websocket = true) {
+  if (!exportEndpoint(value, websocket) || /[?#]/.test(value)) return false
+  const url = new URL(value)
+  return value.startsWith(url.protocol + '//') && !url.username && !url.password
+}
+
+export function exportGroups(providers, bots) {
+  const groups = new Map()
+  for (const bot of bots) {
+    const id = JSON.stringify([bot.providerId, bot.model])
+    if (!groups.has(id)) {
+      const provider = providers.find(p => p.id === bot.providerId)
+      groups.set(id, { id, provider, model: bot.model, bots: [] })
+    }
+    groups.get(id).bots.push(bot)
+  }
+  return [...groups.values()]
+}
+
+export function checkExport(group, serverUrl) {
+  if (!group) return '请选择要导出的服务商和模型。'
+  if (!safeTarget(serverUrl)) {
+    return '请填写不含用户凭据、查询参数或片段的 ws 或 wss 地址。'
+  }
+  const { provider, model, bots } = group
+  const errors = []
+  const fields = {
+    name: '人格名', persona: '性格描述', room: '房间 ID（5 至 8 位小写字母或数字）',
+    chattiness: '话痨度', temperature: '温度', hourlyBudget: '小时额度',
+  }
+  for (const bot of bots) {
+    const missing = Object.keys(botFieldErrors({ ...bot, room: bot.roomId })).map(k => fields[k])
+    if (!provider) missing.push('服务商')
+    if (!model?.trim()) missing.push('模型')
+    if (bot.budget != null && !validBudget(bot.budget)) missing.push('调用预算')
+    if (missing.length) errors.push((bot.name || bot.id) + ' 请检查' + missing.join('、'))
+  }
+  if (provider && !safeTarget(provider.baseUrl, false)) {
+    errors.push('请检查服务商地址，不能包含凭据、查询参数或片段')
+  }
+  return errors.join('。')
 }
