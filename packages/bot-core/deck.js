@@ -1,3 +1,4 @@
+import { coordination } from './coordinator.js'
 // deck（Task 8 / spec §10 botStore 的宿主无关核心；Task 4 自 src/bots/store.js 一刀
 // 切分而来，浏览器适配层留原路径）：宿主注入 reactiveImpl / lease / storage / getOwnerNick，
 // 返回值与浏览器 createBotStore 同形。职责——
@@ -216,6 +217,7 @@ export function createDeck({
   // First eligible local bot takes the floor for this incoming message.
   // No message bodies or speaker identifiers are retained in this table.
   const turns = new Map()
+  const offer = coordination(now)
   function claim(frame) {
     if (!frame?.id) return true
     const key = frame.roomId + '/' + frame.id
@@ -308,7 +310,7 @@ export function createDeck({
       if (!p) return false
       if (['apiKey', 'baseUrl'].some(k => k in patch && patch[k] !== p[k])) {
         for (const bot of store.bots) {
-          if (bot.providerId !== id) continue
+          if (![bot.providerId, bot.generation?.advancedProvider, bot.generation?.fallbackProvider].includes(id)) continue
           if (storage.isPresent) stopBotInternal(bot.id)
           // Never put keys or fingerprints in runtime diagnostics. Once a
           // credential snapshot is invalidated, only a new runner can use it.
@@ -322,7 +324,7 @@ export function createDeck({
       return true
     },
     removeProvider(id) {
-      if (storage.isPresent && (store.bots.some(bot => bot.providerId === id) || lease.providerInUse?.(id))) return false
+      if (storage.isPresent && (store.bots.some(bot => [bot.providerId,bot.generation?.advancedProvider,bot.generation?.fallbackProvider].includes(id)) || lease.providerInUse?.(id))) return false
       const i = store.providers.findIndex((x) => x.id === id)
       if (i === -1) return false
       store.providers.splice(i, 1)
@@ -774,6 +776,7 @@ export function createDeck({
     return {
       bot: pick(item, BOT_CFG_KEYS), // 纯配置快照（rt 不进 runner）
       provider: pick(provider, PROVIDER_KEYS),
+      resolveProvider: deps.resolveProvider || (id => store.providers.find(p=>p.id===id)),
       wsUrl,
       getOwnerNick,
       getFamilyNicks: familyNicks,
@@ -787,7 +790,8 @@ export function createDeck({
         const { pending, providerPending } = restartState(item)
         return !pending && !providerPending && (!storage.canStart || storage.canStart(item.id))
       },
-      claim, sharedBudget: pool,
+      claim, offer, sharedBudget: pool,
+      roster: room => store.bots.filter(b => running.has(b.id) && b.rt.roomId === room).map(b => b.name),
       readPins: room => storage.readPins?.(item.id, room) || [],
       savePins: (room, values) => storage.savePins?.(item.id, room, values),
       spending: storage.readSpending ? createSpending(storage, item.id, budget, now) : null,

@@ -104,23 +104,22 @@ export async function chatCompletion({
   messages,
   temperature = 0.9,
   timeoutMs = 30000,
-  retryDelayMs = 1000,
+  retryDelayMs = 1000, fallbackProvider, onFailure,
   protocol = 'chat', stream = false, maxTokens, fallbackModel, onDelta, signal,
   beforeRequest,
   onRejected,
   fetchImpl = globalThis.fetch,
   sleep = defaultSleep,
 }) {
-  const base = String(provider.baseUrl).replace(/\/+$/, '')
-  const headers = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${provider.apiKey}`,
-  }
+
   let lastError
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) await sleep(retryDelayMs)
     if (signal?.aborted) throw new LlmError('cancelled')
-    const fallback = !!(fallbackModel && fallbackModel !== model && ['server', 'rate'].includes(lastError?.kind))
+    const fallback = !!(fallbackModel && (fallbackModel !== model || fallbackProvider && fallbackProvider !== provider) && ['server', 'rate'].includes(lastError?.kind))
+    const endpoint = fallback && fallbackProvider ? fallbackProvider : provider
+    const base = String(endpoint.baseUrl).replace(/\/+$/, '')
+    const headers = {'Content-Type':'application/json', Authorization:'Bearer '+endpoint.apiKey}
     const current = fallback ? fallbackModel : model
     const { path, body } = requestFor({ protocol, model: current, temperature, messages, stream, maxTokens })
     beforeRequest?.({ fallback })
@@ -131,6 +130,7 @@ export async function chatCompletion({
       const llmError =
         err instanceof LlmError ? err : new LlmError('network', err && err.name ? String(err.name) : 'unknown')
       if (['cancelled', 'auth', 'bad-response'].includes(llmError.kind)) throw llmError
+      onFailure?.(fallback, llmError.kind)
       lastError = llmError
     }
   }

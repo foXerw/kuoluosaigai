@@ -1,4 +1,6 @@
+import { profileDefaults, validProfiles } from './routes.js'
 export const generationDefaults = Object.freeze({
+  ...profileDefaults,
   contextChars: 3200, maxTokens: 256, protocol: 'chat', stream: false, memory: true, fallbackModel: '', advancedModel: '', knowledge: '',
 })
 
@@ -6,7 +8,7 @@ export function validGeneration(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       Object.keys(value).some(k => !Object.hasOwn(generationDefaults, k))) return false
   const { contextChars, maxTokens, protocol, stream, memory, fallbackModel, advancedModel, knowledge } = { ...generationDefaults, ...value }
-  return Number.isInteger(contextChars) && contextChars >= 512 && contextChars <= 16000 &&
+  return validProfiles({ ...generationDefaults, ...value }) && Number.isInteger(contextChars) && contextChars >= 512 && contextChars <= 16000 &&
     Number.isInteger(maxTokens) && maxTokens >= 16 && maxTokens <= 8192 &&
     ['chat', 'completion', 'responses'].includes(protocol) &&
     typeof stream === 'boolean' && typeof memory === 'boolean' &&

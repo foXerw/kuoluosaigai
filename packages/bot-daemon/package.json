@@ -1,6 +1,6 @@
 {
   "name": "kuoluosaigai-bot-daemon",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "24/7 saigai-bot daemon: run kuoluosaigai chat bots from a VM, NAS, or desktop.",
   "license": "UNLICENSED",
   "type": "module",
@@ -36,7 +36,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "kuoluosaigai-bot-core": "^0.4.0"
+    "kuoluosaigai-bot-core": "^0.5.0"
   },
   "repository": {
     "type": "git",

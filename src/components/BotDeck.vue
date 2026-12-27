@@ -134,7 +134,7 @@
         </label>
         <p v-if="exportError" role="alert" class="deck__errline">{{ exportError }}</p>
         <button class="deck__export" :disabled="store.saving || !groups.length" type="button" @click="exportConfig">⇩ 导出 saigai-bot.config.js</button>
-        <p class="deck__note">&gt; 仅在本机内存里生成文件并触发下载，全程无任何网络请求；API key 写成 process.env.KUO_LLM_KEY 占位，明文 key 不进文件（A1/§8.1.1）。</p>
+        <p class="deck__note">&gt; 仅在本机内存里生成文件并触发下载，全程无任何网络请求；API key 写成 process.env.KUO_LLM_KEY 占位，额外路由使用 KUO_ROUTE_KEY_1 等环境变量。请核对导出的知识库、地址和各路由对应的密钥。</p>
       </section>
 
       <p class="deck__foot">&gt; badge（BOT·人格名）公开可被仿造 · 标签页后台时定时器节流，回复迟到属预期（B14）。[ESC] 关面板，bot 照跑。</p>
@@ -323,9 +323,13 @@ export default {
         this.exportError = '共享预算无效，请先检查额度和单价。'
         return
       }
-      const text = buildConfigFile({
-        sharedBudget: this.store.sharedBudget, providers: [group.provider], bots: group.bots, serverUrl: this.targetUrl,
-      })
+      let text
+      try {
+        text = buildConfigFile({
+          sharedBudget:this.store.sharedBudget, providers:[group.provider,...this.store.providers.filter(p=>p.id!==group.provider.id)],
+          bots:group.bots, serverUrl:this.targetUrl,
+        })
+      } catch (e) { this.exportError=e.message; return }
       const blob = new Blob([text], { type: 'text/javascript;charset=utf-8' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')

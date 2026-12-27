@@ -587,6 +587,9 @@ test('operator controls keep saved room facts local and send only selected sourc
   assert.ok(JSON.stringify(calls[0]).includes('西湖集合在东门'))
   await peer.locator('.chat__target').waitFor()
   await panel.getByText('评价最近一次已送达的回复').click()
+  await peer.getByText('评价回复', {exact:true}).click()
+  await peer.getByText('有用',{exact:true}).click()
+  await panel.getByText(/房间反馈 · 有用 1/).waitFor()
   await panel.getByText('有用', { exact: true }).click()
   await panel.getByText(/已标记有用/).waitFor()
   await panel.getByText('删除资料').click()
@@ -598,18 +601,48 @@ test('operator controls keep saved room facts local and send only selected sourc
   await panel.getByText('联网检索').click()
   await panel.getByLabel(/杭州 · 景点资料/).check()
   await panel.getByLabel('给机器人的问题').fill('介绍这张图')
-  await panel.locator('.studio input[type=file]').setInputFiles({
-    name: 'mock.png', mimeType: 'image/png', buffer: Buffer.from('synthetic-media'),
-  })
+  await panel.locator('.studio input[type=file]').setInputFiles(['one','two'].map(name=>({
+    name:name+'.png',mimeType:'image/png',buffer:Buffer.from('synthetic-media'),
+  })))
+  assert.equal(await panel.locator('.studio img').count(),2)
   await panel.getByText(/调用模型并发布到/).click()
-  await peer.locator('.chat__body').filter({ hasText: 'curid=123' }).waitFor()
+  await peer.locator('.chat__body').filter({ hasText: 'https://zh.wikipedia.org/?curid=123' }).waitFor()
   assert.equal(calls.length, 2)
   assert.equal(calls[1].model, 'vision')
   const parts = calls[1].messages.at(-1).content
   assert.ok(parts[0].text.includes('景点资料'))
   assert.ok(parts[1].image_url.url.startsWith('data:image/png;base64,'))
+  assert.equal(parts.length,3)
+  await panel.getByText('评价最近一次已送达的回复').click()
+  assert.ok(await panel.getByText('重新生成并发到房间').isDisabled())
   assert.ok(!JSON.stringify(calls[1]).includes('在长椅集合'))
   assert.equal(await panel.evaluate(() => JSON.stringify(localStorage).includes('data:image')), false)
   assert.equal(await peer.locator('.chat__body').filter({ hasText: 'data:image' }).count(), 0)
   assert.deepEqual(errors, [])
+})
+
+test('PDF worker imports text locally and editing stays a draft until saved', {timeout:60000},async t=>{
+  const {browser,origin,errors}=await isolatedChat(t,2)
+  const page=await browser.newPage({viewport:{width:390,height:844},reducedMotion:'reduce'})
+  page.setDefaultTimeout(18000)
+  await page.setContent('<p>Station meeting at 9AM</p>')
+  const buffer=await page.pdf()
+  await page.goto(origin)
+  await page.evaluate(baseUrl=>localStorage.setItem('kuoluosaigai:bots:v1', JSON.stringify({
+    version:1,providers:[{id:'p',name:'test',apiKey:'test',baseUrl}],
+    bots:[{id:'nova',name:'Nova',persona:'helper',model:'mock',roomId:'nebula',providerId:'p'}],
+  })),origin+'/v1')
+  await page.reload()
+  await page.locator('.boot__hint').click()
+  await page.locator('.shell__botdeck').click()
+  await page.locator('.bot-card__edit-toggle').click()
+  await page.locator('.bot-card__generation').click()
+  await page.getByLabel('回应模式').selectOption('fast')
+  await page.locator('.generation-settings input[type=file]').setInputFiles({name:'guide.pdf',mimeType:'application/pdf',buffer})
+  await page.getByText('已读入草稿，请检查后保存').waitFor()
+  assert.match(await page.getByLabel(/知识库（/).inputValue(),/Station meeting at 9AM/)
+  assert.equal(await page.evaluate(()=>JSON.stringify(localStorage).includes('Station meeting')),false)
+  await page.locator('.bot-card__save').click()
+  await page.waitForFunction(()=>JSON.stringify(localStorage).includes('Station meeting'))
+  assert.deepEqual(errors,[])
 })

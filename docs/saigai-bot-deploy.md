@@ -244,7 +244,35 @@ requireRemoteBudget: true,
 
 从 0.3.0 起可在配置顶层设置 `sharedBudget: { dailyLimit: 3, monthlyLimit: 30, input: 2, output: 8 }`。同一数据目录的固定和临时机器人共用此额度。独立预算继续生效。修改共享额度后，后续请求会检查新配置，停用仍保留旧账。未覆盖其他设备或手动执行的 `doctor` 探测。最后一次请求可能超额，严格上限请在模型服务商侧设置。
 
-单个机器人在 `bots[]` 中可配 `generation`。0.4.0 起支持 `generation.advancedModel` 和逐行资料 `generation.knowledge`，每个机器人配自己的知识库。主、进阶和备用模型共用地址、密钥和计价配置，建议填三者最高输入及输出单价。设备上全局发言额度逐段生效，同一条消息只安排一个本机机器人回答。浏览器本机保存的房间资料、人工反馈和媒体上传不会通过配对通道自动同步。详见[对话设置与评测](bot-operations.md#对话与模型设置)。热加载后需重启对应机器人。手机可以取消生成、查看用量和清空话题记忆，流式预览正文只显示在本地浏览器运行的机器人卡片中。程序升级时请同步更新网页和常驻端。
+### 多服务商与模型能力
+
+0.5.0 起可以在顶层声明额外服务商 `routes`，在各机器人 `generation` 中按 ID 选择。继续使用单一服务商可以省略 `routes` 和两个 Provider 字段。一个机器人使用同一接口协议。请确认所选服务商可以接收该机器人的对话与资料，所有单价、费用限额都使用同一种货币。
+
+以下为已有配置的字段示例。主模型仍在顶层 `provider` 中指定。
+
+```js
+routes: {
+  extra: { baseUrl: 'https://api.example.com/v1', apiKey: process.env.KUO_ROUTE_KEY_1 },
+},
+bots: [{
+  id: 'nova', name: 'Nova', persona: '旅行向导', room: 'nebula',
+  generation: {
+    mode: 'adaptive', strategy: 'balanced', preflight: true,
+    baseMedia: 'text', advancedMedia: 'image', fallbackMedia: 'text',
+    advancedModel: 'vision-model', advancedProvider: 'extra',
+    advancedInput: 2, advancedOutput: 8,
+    fallbackModel: 'backup-model', fallbackInput: 1, fallbackOutput: 4,
+    knowledge: '活动集合地点在东门',
+  },
+  budget: { requests: 50, input: 1, output: 3, limit: 0.5, dailyLimit: 1 },
+}],
+```
+
+请将演示模型名和地址换成真实配置。上例的进阶模型使用第二个服务商，备用模型沿用主服务商。报价按每百万 token 设置，主模型价格来自机器人预算或共享预算。没有对应价格的模型会沿用原价。预算预检无法覆盖所有服务商的计费差异。费用上限仍建议同时在服务商侧设置。
+
+浏览器导出文件中的额外密钥使用 `KUO_ROUTE_KEY_1`、`KUO_ROUTE_KEY_2` 等环境变量。导出后检查各 ID 和变量的对应关系，导出顺序可能随选择变化。路由表不会包含在手机配对快照或服务状态文件中。更新路由表会停止引用额外服务商的运行实例，请核查地址和密钥再启动。
+
+多机器人共用的小时上限在每轮发送前预留可用条数。同一控制台默认安排一台回答。多人被点名时可以按要求依次生成，或由第一位沉默后转交。浏览器手动保存的本房资料、评价原文、文件与语音不会通过配对通道同步。手机可取消生成、查看用量和清空话题记忆。更新时请同步升级网页、聊天室服务和常驻端。详见[对话设置与评测](bot-operations.md#对话与模型设置)。
 
 ## 用量记录核对
 
@@ -321,7 +349,7 @@ docker compose up -d
 3. 版本号：先改 `packages/bot-core/package.json` 与 `packages/bot-daemon/package.json`
    的 `version`，daemon 对 core 的依赖范围同步更新。
 
-当前核心库和常驻端均为 0.4.0。常驻端要求核心库 `^0.4.0`。先执行 `npm run test:packages`，它会在隔离目录安装实际打包产物，验证自动恢复配置及常驻端、RPC 和用量核对模块。
+当前核心库和常驻端均为 0.5.0。常驻端要求核心库 `^0.5.0`。先执行 `npm run test:packages`，它会在隔离目录安装实际打包产物，验证自动恢复配置及常驻端、RPC 和用量核对模块。
 
 发布顺序（**core 必须先于 daemon**）：
 

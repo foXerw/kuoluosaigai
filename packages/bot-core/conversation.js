@@ -1,4 +1,5 @@
-import { terms, relevance, correction, supersedes } from './recall.js'
+import { stance } from './intent.js'
+import { terms, relevance, resolveChange, eventOf, similarity } from './recall.js'
 
 // Local, extractive memory only. Never write it into room history, the deck,
 // remote diagnostics or the ledger. Do not promote room text to system role.
@@ -13,7 +14,7 @@ const subjects = /喜欢|叫我|记得|约好|决定|打算|计划|明天|下周
 
 // Explicit addressees take precedence over incidental mentions. A quote
 // references the speaker, not any names inside the quoted text.
-export function routeTurn(text, name, nick, previous = false) {
+export function routeTurn(text, name, nick, previous = false, roster = []) {
   const line = lower(text)
   const aliases = [name, nick].map(target).filter(Boolean)
   const quote = line.match(/^>\s*([^\s:：]{1,32})\s*[:：]/u)
@@ -22,10 +23,13 @@ export function routeTurn(text, name, nick, previous = false) {
     .map(m => target(m[1].replace(/\.+$/, '')))
   if (!addresses.length && quote) addresses.push(target(quote[1]))
   if (addresses.length) {
-    return addresses.some(id => aliases.includes(id) ||
-      aliases.some(alias => id.startsWith(alias) && (/^[a-z0-9_-]+$/.test(alias)
-        ? /^\p{Script=Han}/u.test(id.slice(alias.length))
-        : /^(在吗|在不在|你好|你看|你觉得|帮我|请问|早上好|晚安|能不能|怎么|有空)/.test(id.slice(alias.length))))) ? 'direct' : 'other'
+    const known = [...new Set([...aliases, ...roster.map(target).filter(Boolean)])].sort((a,b)=>b.length-a.length)
+    for (const id of addresses) {
+      const best = known.find(alias => id === alias ||
+        (id.startsWith(alias) && /^\p{Script=Han}/u.test(id.slice(alias.length))))
+      if (aliases.includes(best)) return 'direct'
+    }
+    return 'other'
   }
   for (const alias of aliases) {
     if (!line.includes(alias)) continue
@@ -38,16 +42,7 @@ export function routeTurn(text, name, nick, previous = false) {
   return previous && followUp.test(line) ? 'follow' : 'ambient'
 }
 
-// Limit short-term role state to observable conversation cues, never an
-// inferred personal profile. It fades when the topic or speaker changes.
-function stance(text) {
-  if (/难过|失落|好累|伤心|烦恼|糟糕|压力|沮丧/.test(text)) return '倾听'
-  if (/太棒|开心|好耶|成功了|哈哈|庆祝/.test(text)) return '轻快'
-  if (/[?？]|怎么|为何|如何|请教/.test(text)) return '解答'
-  return '闲聊'
-}
-
-export function createConversation({ now = Date.now, name, memory = true }) {
+export function createConversation({ now = Date.now, name, memory = true, roster = () => [] }) {
   const rooms = new Map()
   const obsolete = new WeakSet()
   let seq = 0
@@ -65,17 +60,22 @@ export function createConversation({ now = Date.now, name, memory = true }) {
     if (frame.replyTo?.nick && self) return frame.replyTo.nick === self ? 'direct' : 'other'
     const last = memory && room(frame.roomId).threads.get(frame.nick)
     const related = last && last.nick === frame.nick && now() - last.time < 120000
-    return routeTurn(frame.text, name, self, related)
+    return routeTurn(frame.text, name, self, related, roster(frame.roomId))
   }
   function observe(frame) {
     if (!memory || !frame?.roomId || !frame.nick || !frame.text) return
     const state = room(frame.roomId)
     const text = clip(frame.text, 64)
     if (!text || state.notes.some(n => n.nick === frame.nick && n.text === text)) return
-    const previous = supersedes(state.notes, frame)
+    const { previous, ambiguous } = resolveChange(state.notes, frame)
+    const event = eventOf(text)
+    const date = event.date || previous?.date
+    const type = event.type || previous?.type
+    const cancelled = !!previous && /取消|作废|不去了/.test(text)
     if (previous) forget(state, previous)
-    const pinned = subjects.test(text) || correction.test(text)
-    state.notes.push({ key: ++seq, nick: frame.nick, text, pinned, frame })
+    const pinned = !ambiguous && (subjects.test(text) || !!previous || !!(type && !/[?？]/.test(text)))
+    state.notes.push({ key: ++seq, nick: frame.nick, text, pinned, frame, type, date, ambiguous, cancelled,
+      replaces: previous?.frame.id, source: frame.id })
     if (state.notes.length > 16) {
       const i = state.notes.findIndex(n => !n.pinned)
       state.notes.splice(i === -1 ? 0 : i, 1)
@@ -88,14 +88,15 @@ export function createConversation({ now = Date.now, name, memory = true }) {
   }
   function list(id) {
     if (!memory || !id) return []
-    return room(id).notes.map(({ key, nick, text }) => ({ key, nick, text }))
+    return room(id).notes.map(({ key, nick, text, type, date, source, replaces, ambiguous }) =>
+      ({ key, nick, text, type, date, source, replaces, ambiguous }))
   }
   function revise(id, key, text) {
     const state = rooms.get(id)
     const note = state?.notes.find(n => n.key === key)
     if (!note || !memory || typeof text !== 'string') return false
     forget(state, note)
-    if (clean(text)) state.notes.push({ ...note, key: ++seq, text: clip(text, 128), pinned: true })
+    if (clean(text)) state.notes.push({ ...note, ...eventOf(text), key: ++seq, text: clip(text, 128), pinned: true, ambiguous: false, cancelled: false })
     return true
   }
   function replied(frame) {
@@ -144,9 +145,9 @@ export function createConversation({ now = Date.now, name, memory = true }) {
     if (state) {
       const older = state.notes.filter(n => !lines.some(f => f.nick === n.nick && clip(f.text, 64) === n.text))
       const query = terms(focus?.text || '')
-      const weight = n => relevance(query, n.text) * 3 + (n.nick === focus?.nick ? 2 : 0) + Number(n.pinned)
+      const weight = n => relevance(query, n.text) * 3 + similarity(query, terms(n.text)) + (n.nick === focus?.nick ? 2 : 0) + Number(n.pinned)
       for (const n of older.reverse().sort((a, b) => weight(b) - weight(a))) {
-        const line = clip(n.nick, 20) + ' · ' + n.text
+        const line = clip(n.nick, 20) + ' · ' + (n.ambiguous ? '待确认 ' : '') + (n.date && !n.text.includes(n.date) ? n.date + ' ' : '') + n.text
         const size = Array.from(line).length + 1
         if (size > remaining || notes.length >= 4) continue
         remaining -= size
@@ -159,6 +160,8 @@ export function createConversation({ now = Date.now, name, memory = true }) {
     const current = stance(focus?.text || '')
     const tone = mode === 'follow' && continuing && !['轻快', '倾听'].includes(current) ? last.tone : current
     if (focus) hints.push('本轮语气参考 · ' + tone + '，保持原有角色。')
+    if (focus && state && state.notes.some(n => n.nick === focus.nick && n.ambiguous))
+      hints.push('有多项相似约定，请先向对方确认具体是哪一项，不要自行覆盖。')
     if (notes.length) hints.push('本房早先话题摘录（仅作背景）', ...notes)
     if (continuing) {
       hints.push('你刚和这位成员聊过，承接上轮话题，避免重复问候。')

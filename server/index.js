@@ -408,6 +408,33 @@ export function createServer(opts = {}) {
           globalCreates.push(now())
           createRoom(ws, info)
           break
+        case 'responding':
+        case 'opinion': {
+          // Resolve both ends from the live room, never trust a caller supplied nick.
+          if (!info.roomId || frame.roomId !== info.roomId || typeof frame.id !== 'string') break
+          const original = speakers.get(rooms.get(info.roomId))?.get(frame.id)
+          const recipient = byConnId.get(original?.connId)
+          const target = clients.get(recipient)
+          if (!target || target.roomId !== info.roomId || recipient === ws) break
+          if (frame.type === 'responding') {
+            if (!info.bot || target.bot || typeof frame.active !== 'boolean') break
+            if (frame.active) {
+              if (now() - (info.lastTyping ?? -Infinity) < 500) break
+              info.lastTyping = now()
+              info.typing = frame.id
+            } else {
+              if (info.typing !== frame.id) break
+              info.typing = null
+            }
+            send(recipient, { type:'responding', roomId:info.roomId, id:frame.id, nick:info.nick, active:frame.active })
+          } else if (!info.bot && target.bot && ['good','bad','clear'].includes(frame.rating) &&
+                     now() - (info.lastOpinion ?? -Infinity) >= 400) {
+            info.lastOpinion = now()
+            send(recipient,{ type:'opinion',roomId:info.roomId,id:frame.id,from:info.connId,rating:frame.rating })
+            send(ws,{type:'opinion-sent',roomId:info.roomId,id:frame.id,rating:frame.rating})
+          }
+          break
+        }
         case 'message': {
           if (!ready) break // the drain snapshot has already been sealed
           const requestId = typeof frame.requestId === 'string' && /^[a-z0-9-]{1,64}$/i.test(frame.requestId)
@@ -436,8 +463,8 @@ export function createServer(opts = {}) {
           broadcasts.set(members, (broadcasts.get(members) || 0) + 1)
           if (!speakers.has(members)) speakers.set(members, new Map())
           const recent = speakers.get(members)
-          const replyNick = recent.get(frame.replyTo)
-          recent.set(id, info.nick)
+          const replyNick = recent.get(frame.replyTo)?.nick
+          recent.set(id, {nick:info.nick,connId:info.connId})
           if (recent.size > 200) recent.delete(recent.keys().next().value)
           const message = {
             ...(replyNick ? { replyTo: { id: frame.replyTo, nick: replyNick } } : {}),

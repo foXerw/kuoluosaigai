@@ -133,6 +133,7 @@ export function createGate({
   startedAt,
   hourAccountor = null,
 } = {}) {
+  let held = 0
   const start = Number.isFinite(startedAt) ? startedAt : now()
   const quietMs = Number.isFinite(startupQuietMs) && startupQuietMs > 0 ? startupQuietMs : null
 
@@ -153,13 +154,26 @@ export function createGate({
      * @param {boolean} [mentions] 点名：越过静默窗（Q9「被 @ 仍可回」），
      *   但越不过 hourAccountor 的全局闸（Task 3 合流顺序，已接实闸）。
      */
-    remaining: () => hourAccountor?.remaining?.() ?? Infinity,
+    remaining: () => Math.max(0, (hourAccountor?.remaining?.() ?? Infinity) - held),
+    reserve(count, direct) {
+      if (!Number.isSafeInteger(count) || count < 1 || !this.allowSpeak(direct) || this.remaining() < count) return null
+      held += count
+      return {
+        take() {
+          if (!count || (!direct && quietNow()) || (hourAccountor && !hourAccountor.canSend())) return false
+          held--
+          count--
+          return true
+        },
+        release() { held -= count; count = 0 },
+      }
+    },
     canDeliver(mentions = false) {
       return this.allowSpeak(mentions)
     },
     allowSpeak(mentions = false) {
       if (!mentions && quietNow()) return false
-      if (hourAccountor && !hourAccountor.canSend()) return false
+      if (hourAccountor && (!hourAccountor.canSend() || (hourAccountor.remaining?.() ?? Infinity) <= held)) return false
       return true
     },
   }

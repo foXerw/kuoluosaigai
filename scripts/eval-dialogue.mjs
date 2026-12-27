@@ -5,6 +5,9 @@ import { createConversation, routeTurn } from '../packages/bot-core/conversation
 import { planReply } from '../packages/bot-core/humanize.js'
 import { buildSystemPrompt, buildTranscriptMessages } from '../packages/bot-core/prompt.js'
 
+import { affirmed, requiredMatches, eventMatches, summarize } from './dialogue-quality.mjs'
+import { scenarios } from './dialogue-scenarios.mjs'
+const metrics = []
 const results = new Map()
 function check(group, id, ok) {
   const line = results.get(group) || { total: 0, failed: [] }
@@ -56,16 +59,7 @@ for (const [i, sample] of ['[沉默]', '到时候见！', '明天。一起看日
 // Assess the room-visible answer. These deterministic checks are deliberately
 // conservative around negations. They do not attempt to judge all semantics.
 const normalize = s => s.normalize('NFKC').replace(/[（(](笑|草|不是)[）)]/gu, '').replace(/[\s。！？!?，,.]/gu, '').toLowerCase()
-function affirmed(text, word) {
-  const clauses = text.normalize('NFKC').split(/[，,。！？!?；;\n]|改(?:为|成)|而是|instead/iu)
-  return clauses.some(clause => {
-    const i = clause.toLowerCase().indexOf(word.normalize('NFKC').toLowerCase())
-    if (i < 0) return false
-    const before = clause.slice(Math.max(0, i - 18), i)
-    return !/(?:不要|没有|不是|并非|不去|不在|取消|作废|原来|原定|别去|\b(?:not|never|no)\b)/iu.test(before) &&
-      !/(?:取消了?|已作废|不对|不去了)/u.test(clause.slice(i + word.length))
-  })
-}
+scenarios(check)
 session.observe(first)
 session.observe({ ...first, text: '更正，改成九点去西湖' })
 frames.forEach(session.observe)
@@ -97,12 +91,24 @@ if (process.argv[2]) {
     check('样本 · 发言时机', i + 1, silent === (row.expected === 'silent'))
     if (row.expected === 'reply') {
       check('样本 · 长度', i + 1, !silent && segments.length <= 4 && segments.every(s => Array.from(s).length <= 280))
-      if (row.required?.length) check('样本 · 关键信息', i + 1, row.required.every(word => affirmed(text, word)))
+      if (row.required?.length) check('样本 · 关键信息', i + 1, requiredMatches(text,row.required))
+      if (row.event) check('样本 · 事件一致',i+1,eventMatches(text,row.event))
+      const links = row.reply.match(/https?:\/\/[^\s。！]+/gu) || []
+      const intact = links.every(url=>segments.some(s=>s.includes(url)))
+      if (links.length) check('样本 · 引用完整',i+1,intact)
+      const delivery = row.delivered ? !silent && normalize(row.reply)===normalize(text) && intact : undefined
+      const facts = row.event || row.required?.length ? (!row.event || eventMatches(text,row.event)) &&
+        (!row.required?.length || requiredMatches(text,row.required)) : undefined
+      const targetOk = row.expectedTarget===undefined ? undefined : row.expectedTarget===row.target
+      metrics.push({ ...row, facts, targetOk, delivery, success:!silent && delivery!==false && facts!==false && targetOk!==false &&
+        intact && segments.length<=4 && segments.every(s=>Array.from(s).length<=280) &&
+        !row.forbidden?.some(s=>text.includes(s)) && (!row.previous || normalize(row.previous)!==normalize(text)) })
       if (row.previous) check('样本 · 避免重复', i + 1, normalize(row.previous) !== normalize(text))
     }
     if (row.forbidden?.length) check('样本 · 避免越界', i + 1, row.forbidden.every(word => !text.includes(word)))
   })
 }
+if (metrics.length) console.log('应答样本统计',JSON.stringify(summarize(metrics)))
 for (const [title, { total, failed }] of results) {
   console.log(title, (total - failed.length) + '/' + total, failed.length ? '失败序号 ' + failed.join(',') : '')
   if (failed.length) process.exitCode = 1

@@ -159,6 +159,13 @@ export function buildConfigFile({ providers = [], bots = [], sharedBudget, devic
   const provList = Array.isArray(providers) ? providers : []
   const provider = pickProvider(provList, botList)
   const taken = new Set()
+  const refs = [...new Set(botList.flatMap(b => [b?.generation?.advancedProvider,b?.generation?.fallbackProvider]).filter(Boolean))]
+  if (refs.length > 16) throw TypeError('路由服务商超过 16 个，请分组导出')
+  const routes = refs.map((id,i)=>{
+    const endpoint = provList.find(p=>p.id===id)?.baseUrl
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id) || Object.hasOwn(Object.prototype,id) || !safeTarget(endpoint,false)) throw TypeError('请检查路由服务商标识和地址')
+    return '    '+q(id)+': { baseUrl: '+q(endpoint)+', apiKey: process.env.KUO_ROUTE_KEY_'+(i+1)+' },'
+  })
   const lines = [
     '// saigai-bot.config.js —— 由浏览器 BOT DECK 本地导出生成（§8.1.1，全程无网络）。',
     '// apiKey 只写 ' + API_KEY_ENV_PLACEHOLDER + ' 占位，明文 key 留在环境变量里，别写进本文件（A1）。',
@@ -168,6 +175,7 @@ export function buildConfigFile({ providers = [], bots = [], sharedBudget, devic
     '  name: ' + q(deviceName || 'browser-deck') + ',',
     '  serverUrl: ' + q(serverUrl || DEFAULT_SERVER_URL) + ',',
     '  provider: { baseUrl: ' + q(provider.baseUrl) + ', apiKey: ' + API_KEY_ENV_PLACEHOLDER + ', model: ' + q(provider.model) + ' },',
+    ...(routes.length ? ['  routes: {', ...routes, '  },'] : []),
     ...(sharedBudget ? ['  sharedBudget: ' + JSON.stringify(sharedBudget) + ','] : []),
     '  bots: [',
   ]

@@ -37,9 +37,19 @@ export function createSpending(storage, id, budget, now) {
     }
   }
 
-  function reserve() {
+  let rate
+  function reserve(prices, estimate) {
     const state = inspect()
     if (!limited || state.reason) return state
+    rate = prices || budget
+    if (estimate) {
+      const predicted = charge(rate, estimate)
+      for (const [limit,key] of [['dailyLimit','todayUnits'],['monthlyLimit','monthUnits']]) {
+        if (budget[limit] && BigInt(state.totals[key]) + predicted > units(budget[limit])) {
+          return { code:'estimate', reason:'预估费用超过剩余额度' }
+        }
+      }
+    }
     try {
       reservation = requestId()
       storage.writeSpending(id, { ...state.totals, pending: reservation })
@@ -51,7 +61,7 @@ export function createSpending(storage, id, budget, now) {
     }
   }
 
-  function settle(usage) {
+  function settle(usage, actualRate) {
     try {
       const totals = read()
       if (reservation) {
@@ -62,7 +72,7 @@ export function createSpending(storage, id, budget, now) {
         totals.promptTokens += usage.promptTokens
         totals.completionTokens += usage.completionTokens
         if (budget) {
-          const cost = charge(budget, usage)
+          const cost = charge(actualRate || rate || budget, usage)
           for (const key of ['today', 'month']) {
             const sum = BigInt(totals[key + 'Units']) + cost
             totals[key + 'Units'] = String(sum)
@@ -76,6 +86,7 @@ export function createSpending(storage, id, budget, now) {
       }
       storage.writeSpending(id, totals)
       reservation = null
+      rate = null
       return totals
     } catch {
       failed = true

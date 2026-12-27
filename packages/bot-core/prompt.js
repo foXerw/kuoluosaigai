@@ -50,9 +50,10 @@ export function clampText(s) {
  * @param {{ name: string, persona: string, override?: string, fewShot?: boolean }} opts
  * @returns {string}
  */
-export function buildSystemPrompt({ name, persona, override, fewShot = true }) {
+export function buildSystemPrompt({ name, persona, override, fewShot = true, task = false }) {
   if (typeof override === 'string' && override.length > 0) return override
-  const base = SYSTEM_TEMPLATE.replace(/\{(name|persona)\}/g, (_, key) => key === 'name' ? name : persona)
+  const template = task ? SYSTEM_TEMPLATE.replace('每次回复短句口语化，像真实网友打字', '根据任务决定详略，确保结论准确') : SYSTEM_TEMPLATE
+  const base = template.replace(/\{(name|persona)\}/g, (_, key) => key === 'name' ? name : persona)
   if (!fewShot) return base
   const examples = FEW_SHOT_EXAMPLES.map((s) => `- ${s}`).join('\n')
   return `${base}\n\n${FEW_SHOT_HEADER}\n${examples}`
@@ -86,6 +87,7 @@ export function buildTranscriptMessages({
   targetLen = 12,
   idle = false,
   drowsy = false,
+  instruction,
 }) {
   const msgs = [{ role: 'system', content: system }]
   const take = window <= 0 ? [] : (frames || []).slice(-window)
@@ -125,7 +127,7 @@ export function buildTranscriptMessages({
   }
   flush()
 
-  const footer = transcriptFooter({ targetLen, idle, drowsy })
+  const footer = instruction || transcriptFooter({ targetLen, idle, drowsy })
   const last = msgs[msgs.length - 1]
   if (last && last.role === 'user') last.content += `\n${footer}`
   else msgs.push({ role: 'user', content: footer })

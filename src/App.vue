@@ -31,7 +31,8 @@
 import BootSequence from './components/BootSequence.vue'
 import ChannelShell from './components/ChannelShell.vue'
 import ChatRoom from './components/ChatRoom.vue'
-import BotDeck from './components/BotDeck.vue'
+import { defineAsyncComponent } from 'vue'
+const BotDeck = defineAsyncComponent(() => import('./components/BotDeck.vue'))
 import ScanlineWipe from './components/ScanlineWipe.vue'
 import { pickChannel, reshuffleChannel } from './theme/channels'
 import { CONFIG_KEY, createBotStore } from './bots/store'

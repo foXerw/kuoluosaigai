@@ -39,6 +39,7 @@ export function validBudget(b) {
 export function estimatedCost(b, session) {
   if (!validBudget(b) || !Number.isSafeInteger(session?.promptTokens) ||
     !Number.isSafeInteger(session?.completionTokens)) return 0
+  if (/^[0-9]{1,330}$/.test(session.costUnits)) return amount(BigInt(session.costUnits))
   return amount(charge(b, session))
 }
 

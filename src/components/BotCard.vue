@@ -56,7 +56,12 @@
       <span v-if="bot.rt.consecutiveFailures"> · 连续失败 {{ bot.rt.consecutiveFailures }} 次</span>
       <span v-if="utc(bot.rt.lastSuccessAt)"> · 最近成功 {{ utc(bot.rt.lastSuccessAt) }} UTC</span>
     </p>
-    <p v-if="bot.rt.deliveryError" role="status">回复超过可完整发送的长度，本轮未发出。请缩小问题范围。</p>
+    <p v-if="bot.rt.deliveryError" role="status">{{ ({estimate:'预估费用超过可用额度，本轮未调用。',limit:'本轮发言额度不足。',provider:'路由服务商不可用，请检查配置。'})[bot.rt.deliveryError] || '回复过长，本轮未发出，请缩小问题范围。' }}</p>
+    <p v-if="showWatch && bot.rt.intent" class="bot-card__hint">
+      {{ bot.rt.intent }} · {{ bot.rt.modelUsed || '正在选择模型' }}
+      <span v-if="bot.rt.estimatedRequest != null"> · 预估 {{ displayAmount(bot.rt.estimatedRequest) }}</span>
+      <span v-if="bot.rt.visibleLatencyMs != null"> · 上次送达 {{ bot.rt.visibleLatencyMs }} ms</span>
+    </p>
     <p v-if="bot.rt.references || bot.rt.advanced" class="bot-card__hint">
       {{ bot.rt.advanced ? '已选进阶模型' : '已选主模型' }} · 命中知识库 {{ bot.rt.references || 0 }} 条
     </p>
@@ -151,6 +156,7 @@
         <button type="button" class="bot-card__generation" :aria-expanded="generationOpen" @click="generationOpen = !generationOpen">对话与模型设置</button>
       </div>
       <fieldset v-if="showWatch && generationOpen" class="generation-settings">
+        <ModelOptions v-model="generation" :providers="providers" />
         <label>模型接口
           <select v-model="generation.protocol">
             <option value="chat">Chat · max_tokens</option>
@@ -164,14 +170,18 @@
         <label>知识库（每行一条，最多 12000 字）
           <textarea v-model="generation.knowledge" rows="3" maxlength="12000" placeholder="例如 周六活动集合地点在西湖东门"></textarea>
         </label>
-        <small>此机器人所在的所有房间都可匹配这些资料，命中内容会发给模型，配置导出也包含知识库。请勿填写秘密。主模型、进阶模型和备用模型共用接口、密钥与单价，请按最高费率设置。</small>
+        <label>追加本地资料 · TXT / MD / PDF
+          <input type="file" accept=".txt,.md,.markdown,.pdf" @change="importText" :disabled="reading">
+        </label>
+        <small v-if="fileNotice" role="status">{{ fileNotice }}</small>
+        <small>此机器人各房间共享资料，命中内容发给选中的服务商，导出包含知识库。导入后请检查内容再保存。</small>
         <label>备用模型 <input v-model.trim="generation.fallbackModel" maxlength="128" placeholder="同一服务商，可留空"></label>
         <label><input type="checkbox" v-model="generation.stream"> 流式预览</label>
         <label><input type="checkbox" v-model="generation.memory"> 房间独立记忆</label>
-        <small>话题摘录仅存内存，空闲 20 分钟后失效。备用模型沿用当前接口和单价，仅遇限流或服务错误时切换。设置在下次启动后生效。</small>
-        <p v-if="!generationValid" role="alert">上下文需 512 至 16000 字符，输出需 16 至 8192 tokens。</p>
+        <small>话题摘录仅存内存，空闲 20 分钟后失效。备用模型用于限流、服务错误或输入能力不匹配。设置在下次启动后生效。</small>
+        <p v-if="!generationValid" role="alert">请核对生成参数和成对单价。上下文 512 至 16000 字符，输出 16 至 8192 tokens。</p>
       </fieldset>
-      <button :disabled="(limitEnabled && !budgetValid) || !generationValid" class="bot-card__save"  type="button" @click="saveEdit">保存</button>
+      <button :disabled="(limitEnabled && !budgetValid) || !generationValid || reading" class="bot-card__save"  type="button" @click="saveEdit">保存</button>
     </form>
   </article>
 </template>
@@ -181,6 +191,8 @@
 // store 调用归 BotDeck（props 只有 {bot, providers}，不摸 store）。
 // 观战窗数据 = bot.bufferFrames()（store.getBuffer 的委托糖），rt.rev 是刷新信号；
 // B9：error 文案按 runner 契约永不含 key，卡片也只渲染 provider 的 name，不碰 apiKey。
+import { readDocument } from '../bots/documents.js'
+import ModelOptions from './ModelOptions.vue'
 import BotStudio from './BotStudio.vue'
 import { generationDefaults, validGeneration, sameGeneration, RHYTHM_DEFAULTS, estimatedCost, validBudget, restartState, periodAmounts, nearLimit, reasonText } from 'kuoluosaigai-bot-core'
 
@@ -195,7 +207,7 @@ const STATUS_LABELS = {
 
 export default {
   name: 'BotCard',
-  components: { BotStudio },
+  components: { BotStudio, ModelOptions },
   props: {
     getTools: Function,
     bot: { type: Object, required: true },
@@ -209,7 +221,7 @@ export default {
       clock: Date.now(),
       expanded: false,
       confirming: false,
-      generationOpen: false, generation: { ...generationDefaults },
+      reading:false, fileNotice:'', generationOpen: false, generation: { ...generationDefaults },
       confirmCost: false,
       limitEnabled: false, pricing: {},
       editing: false,
@@ -322,6 +334,21 @@ export default {
       const roomId = this.roomDraft.trim()
       if (!roomId) return
       this.$emit('switch-room', roomId)
+    },
+    async importText(event) {
+      const file = event.target.files[0]
+      if (!file) return
+      const target = this.generation
+      this.reading = true
+      this.fileNotice = ''
+      try {
+        const text = await readDocument(file)
+        const next = [target.knowledge, text].filter(Boolean).join('\n')
+        if (next.length > 12000) throw Error('资料超过 12000 字，请先节选')
+        if (this.generation === target) target.knowledge = next
+        this.fileNotice = '已读入草稿，请检查后保存'
+      } catch (e) { this.fileNotice = e.message }
+      finally { this.reading = false; event.target.value = '' }
     },
     toggleEdit() {
       this.editing = !this.editing

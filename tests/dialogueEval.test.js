@@ -42,3 +42,25 @@ it('checks negation, target and information lost before delivery', () => {
     expect(result.stdout).not.toContain('西湖')
   } finally { rmSync(dir, { force: true, recursive: true }) }
 })
+
+it('blinds paired answers and scores without printing the samples',async()=>{
+  const {readFileSync}=await import('node:fs')
+  const dir=mkdtempSync(join(tmpdir(),'blind-test-'))
+  const out=join(dir,'comparison')
+  const run=(...args)=>spawnSync(process.execPath,['scripts/blind-dialogue.mjs',...args],{encoding:'utf8'})
+  try {
+    for(const code of ['old','new']) writeFileSync(join(dir,code),JSON.stringify({question:'private text',reply:code,metadata:'private field'}))
+    const initial=run('prepare',out,join(dir,'old'),join(dir,'new'))
+    expect(initial.status).toBe(0)
+    expect(initial.stdout).not.toContain('private')
+    const path=join(out,'review.jsonl')
+    const row=JSON.parse(readFileSync(path,'utf8'))
+    expect(row.metadata).toBeUndefined()
+    const vote=row.A==='new'?'A':'B'
+    writeFileSync(path,JSON.stringify({...row,natural:vote,role:'tie',tone:'tie',correct:vote}))
+    const score=run('score',out)
+    expect(score.status).toBe(0)
+    expect(score.stdout).toContain('correct {"left":0,"right":1,"tie":0}')
+    expect(score.stdout).not.toContain('private')
+  } finally { rmSync(dir,{recursive:true,force:true}) }
+})

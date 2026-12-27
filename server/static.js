@@ -24,7 +24,7 @@ const MIME = {
 }
 
 // 只长期缓存 Vite 输出的带内容哈希的脚本和样式。HTML、图标与 SPA 回退始终重新验证。
-const HASHED = /\.[a-f0-9]{8}\.(js|css)$/i
+const HASHED = /\.[a-f0-9]{8}\.(js|mjs|css)$/i
 
 function acceptsGzip(value = '') {
   return value.split(',').some(item => {

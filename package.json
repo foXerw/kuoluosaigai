@@ -16,12 +16,14 @@
     "test": "vitest run && npm run test --workspace kuoluosaigai-server && npm run test --workspace kuoluosaigai-bot-daemon",
     "verify": "npm run lint && npm run build && npm test && npm run test:browser && npm run test:packages && npm run eval:bots",
     "eval:bots": "node scripts/eval-dialogue.mjs",
+    "eval:blind": "node scripts/blind-dialogue.mjs",
     "test:packages": "node scripts/check-packages.mjs",
     "test:browser": "node --test tests/chat.browser.mjs",
     "test:watch": "vitest",
     "bench:server": "node scripts/bench-server.mjs"
   },
   "dependencies": {
+    "pdfjs-dist": "^5.6.205",
     "qrcode": "^1.5.4",
     "vue": "^3.2.13"
   },

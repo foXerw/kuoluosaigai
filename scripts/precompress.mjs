@@ -6,14 +6,14 @@ import { createHash } from 'node:crypto'
 const dist = new URL('../dist/', import.meta.url)
 const fingerprint = data => ({ size: data.length, sha256: createHash('sha256').update(data).digest('hex') })
 const files = { 'index.html': fingerprint(await readFile(new URL('index.html', dist))) }
-for (const dir of ['js', 'css']) {
+for (const dir of ['js', 'mjs', 'css']) {
   const root = new URL(`../dist/${dir}/`, import.meta.url)
   const entries = await readdir(root).catch(error => {
     if (error.code === 'ENOENT') return []
     throw error
   })
   for (const name of entries) {
-    if (!/\.[a-f0-9]{8}\.(js|css)$/i.test(name)) continue
+    if (!/\.[a-f0-9]{8}\.(js|mjs|css)$/i.test(name)) continue
     const content = await readFile(new URL(name, root))
     const gz = gzipSync(content, { level: 9 })
     await writeFile(new URL(name + '.gz', root), gz)

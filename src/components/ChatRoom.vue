@@ -22,7 +22,7 @@
     <div v-if="!url" class="chat__offline">频道离线 · channel offline</div>
 
     <template v-else>
-      <div ref="listEl" v-memo="[messages, historyNotice]" class="chat__msgs" @scroll="onScroll">
+      <div ref="listEl" v-memo="[messages, historyNotice, opinions, canSend]" class="chat__msgs" @scroll="onScroll">
         <p v-if="historyNotice" class="chat__history" role="status">{{ historyNotice }}</p>
         <div v-for="m in messages" :key="rowKey(m)" class="chat__row">
           <span class="chat__time">{{ fmt(m.ts) }}</span>
@@ -32,6 +32,14 @@
               title="点击昵称回复" @mousedown.prevent @click="address(m.nick, m.id)">{{ m.nick }}</button>
             <span v-if="m.replyTo?.nick" class="chat__target"> ↪ {{ m.replyTo.nick }}</span>
             <span class="chat__body"> &gt; {{ m.text }}</span>
+            <details v-if="canSend && m.id && String(m.badge || '').startsWith('BOT·')" class="chat__opinion">
+              <summary>评价回复</summary>
+              <button type="button" @click="vote(m.id,'good')">有用</button>
+              <button type="button" @click="vote(m.id,'bad')">需改进</button>
+              <button type="button" @click="vote(m.id,'clear')">撤销</button>
+              <button type="button" @click="address(m.nick,m.id)">引用纠正</button>
+              <small>{{ opinions[m.id] ? '已转交 · ' + ({good:'有用',bad:'需改进',clear:'撤销'})[opinions[m.id]] : '仅向仍在本房的机器人转交评价。引用纠正会公开发送。' }}</small>
+            </details>
           </template>
           <span v-else class="chat__sys">{{ sysText(m) }}</span>
         </div>
@@ -65,6 +73,7 @@
           {{ draft ? '切换草稿' : '找回草稿' }} ({{ editor.recovery.length }})
         </button>
       </div>
+      <div v-if="responding" role="status" class="chat__delivery">{{ responding.nick }} 正在回复你…</div>
       <form class="chat__input" @submit.prevent="!composing && onSubmit()">
         <span class="chat__prompt">&gt;</span>
         <input
@@ -343,7 +352,7 @@ export default {
     }, { flush: 'post' })
 
     return {
-      status: chat.status,
+      status: chat.status, responding:chat.responding, opinions:chat.opinions, vote:chat.vote,
       alerts, toggleAlerts, topic, joined: chat.joined, canSend: chat.canSend, roomError: chat.roomError, retryJoin: chat.retryJoin,
       error: chat.error,
       nick: chat.nick,
@@ -588,4 +597,11 @@ export default {
   .chat__top { flex-wrap: wrap; }
   .chat__alone { max-height: 34dvh; overflow-y: auto; }
 }
+</style>
+
+<style scoped>
+.chat__opinion { display:inline-block; font-size:12px; max-width:100%; color:#9ac4b0 }
+.chat__opinion summary { cursor:pointer; padding:4px 7px }
+.chat__opinion button { background:#0b1813; color:inherit; min-height:40px; margin:3px 6px 3px 0; border:1px solid currentColor }
+.chat__opinion small { display:block }
 </style>

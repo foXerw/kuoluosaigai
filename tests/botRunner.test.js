@@ -114,6 +114,7 @@ function makeRunner(opts = {}) {
     fetchImpl,
     canRun: opts.canRun,
     canResume: opts.canResume,
+    resolveProvider: opts.resolveProvider,
     providerCurrent: opts.providerCurrent,
     sharedBudget: opts.sharedBudget,
     spending: opts.spending,
@@ -173,6 +174,33 @@ describe('createBotRunner', () => {
     }
     return { ...ctx, advance, ask, spending, storage, diagnostics }
   }
+
+  it('uses the secondary credential only for its own route and settles at fallback prices', async () => {
+    let shared
+    const storage = {readSpending:()=>shared,writeSpending:(_,v)=>{shared=v}}
+    const sharedBudget = createSharedBudget({storage,now:()=>0,settings:()=>({dailyLimit:1,input:1,output:2})})
+    const fetchImpl = vi.fn().mockResolvedValueOnce(httpError(429))
+      .mockResolvedValueOnce(llmOk('九点', {prompt_tokens:1000,completion_tokens:1000}))
+    const ctx = metered({}, {sharedBudget,fetchImpl,resolveProvider:id=>id==='extra'?{baseUrl:'https://second.example/v1',apiKey:'other'}:null,
+      generation:{fallbackModel:'backup',fallbackProvider:'extra',fallbackInput:5,fallbackOutput:10}})
+    await ctx.ask(land(ctx))
+    expect(fetchImpl.mock.calls.map(([url,opts])=>[url,opts.headers.Authorization])).toEqual([
+      ['https://api.example/v1/chat/completions','Bearer '+KEY],
+      ['https://second.example/v1/chat/completions','Bearer other'],
+    ])
+    expect(ctx.spending.inspect().totals.today).toBe(0.015)
+    expect(shared.today).toBe(0.015)
+    expect(ctx.diagnostics.modelUsed).toBe('backup')
+    expect(ctx.runner.getState().session.costUnits).toBe('15000000000000000')
+  })
+
+  it('blocks an over-budget estimate before sending any bytes',async()=>{
+    const ctx=metered({limit:0.000001},{generation:{preflight:true}})
+    await ctx.ask(land(ctx))
+    expect(ctx.fetchImpl).not.toHaveBeenCalled()
+    expect(ctx.diagnostics.deliveryError).toBe('estimate')
+    expect(ctx.spending.inspect().totals.pending).toBeUndefined()
+  })
 
   it('honors explicit addressees, cancels the pending turn and discards a late completion', async () => {
     const late = deferred()

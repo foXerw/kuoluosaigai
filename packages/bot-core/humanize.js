@@ -1,14 +1,14 @@
-// 拟人纯工具（P4 / spec §10.2）：目标长度抽样、沉默解析、二次截断、分段连发、
-// 语气杂质。纯函数、无 IO、rng 全注入；不 import 任何其它 core 模块。
+// 拟人纯工具（P4 / spec §10.2）：目标长度抽样、沉默解析、完整分段、
+// 可选句末调整。纯函数、无 IO、rng 全注入；不 import 任何其它 core 模块。
 //
 // 设计钉死：
 // - 所有长度按**码点**计（Array.from），emoji 不被劈成半个代理对。
 // - 沉默标记只在「整段输出就是一个标记」时成立（≤6 码点 + 精确匹配），
 //   正常的「我不想沉默」绝不能被吞掉。
 // - `planReply` 的 rng 消耗顺序钉死：分段决策（仅 allowSegments 且有 ≥2 段时）
-//   → 每段语气处理（括号骰、句号骰）。测试用逐值序列把守，顺序变更会直接打破断言。
+//   → 可选去掉句末句号。
 // - 分段上限 4 条（spec §10.2）；尾部超出部分并入最后一段，绝不丢内容。
-// - 语气只做低风险两件事：句尾「。」概率去掉、概率追加一个中性括号。不改写、不扩写。
+// - 旧版截断和随机尾缀仅保留为兼容函数，实际发言不调用。
 
 export const SILENCE_TOKEN = '[沉默]'
 
@@ -145,7 +145,7 @@ export function splitSegments(text, max = HUMANIZE_DEFAULTS.maxSegments) {
       continue
     }
     buf += ch
-    if (SENTENCE_END.has(ch)) {
+    if (SENTENCE_END.has(ch) && !/https?:\/\/\S*$/i.test(buf)) {
       // 连续的「…」是一整串省略号：只在最后一个「…」处收段，避免拆出孤立的「…」。
       if (ch === '…' && chars[i + 1] === '…') continue
       flush()
@@ -175,7 +175,7 @@ export function splitSegments(text, max = HUMANIZE_DEFAULTS.maxSegments) {
 }
 
 /**
- * 一轮输出的完整拟人计划：沉默判定 → 二次截断 → （可选）分段 → 逐段语气。
+ * 完整回复按句规划，事实和来源优先保持整条。
  * @param {unknown} text LLM 原始输出
  * @param {{ rng?: () => number, targetLen?: number, allowSegments?: boolean }} [opts]
  * @returns {{ silent: boolean, segments: string[] }}
@@ -190,7 +190,8 @@ export function planReply(text, { rng = Math.random, allowSegments = true } = {}
   let line = ''
   const parts = splitSegments(trimmed, Number.MAX_SAFE_INTEGER)
   if (Array.from(trimmed).length <= MAX_TEXT) {
-    const split = allowSegments && parts.length >= 2 && rng() < HUMANIZE_DEFAULTS.segmentProb
+    const protectedText = /https?:\/\/|更正|改成|改为|取消|作废|原定|原来|其实|不是|(?:\d|[一二三四五六七八九十])点|[￥$]|金额|\x60/.test(trimmed)
+    const split = allowSegments && !protectedText && parts.length >= 2 && rng() < HUMANIZE_DEFAULTS.segmentProb
     const pieces = split ? splitSegments(trimmed) : [trimmed]
     return { silent: false, segments: pieces.map(s =>
       s.length > 1 && s.endsWith('。') && rng() < HUMANIZE_DEFAULTS.periodDropProb ? s.slice(0, -1) : s) }

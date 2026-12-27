@@ -12,7 +12,7 @@ describe('App', () => {
     ScanlineWipe: { template: '<div class="wipe-stub" @click="$emit(\'done\')" />', emits: ['done'] },
     ChannelShell: true,
     ChatRoom: true,
-    BotDeck: true,
+    BotDeck: { name: 'BotDeck', props: ['initialRoomId'], template: '<div />' },
   }
 
   // enter/close 交互桩：shell 点击 → enter；chat 点击 → close

@@ -260,6 +260,7 @@ export function createDaemonHost({
       now,
       sharedBudget: current.sharedBudget,
       deps: { WebSocketImpl, sleep, onEvent: emitToLogger, createRunner,
+        resolveProvider(id) { return Object.hasOwn(current.routes || {},id) ? current.routes[id] : null },
         onGeneration() {
           try { pushState() } catch { safeLog('warn', '生成状态推送失败') }
         } },
@@ -412,6 +413,15 @@ export function createDaemonHost({
   async function converge(nextCfg) {
     if (!deck) throw new Error('daemon host：converge() 必须在 boot() 之后')
     const diff = diffConfigs(current, nextCfg)
+    if (JSON.stringify(current.routes) !== JSON.stringify(nextCfg.routes)) {
+      for (const bot of deck.bots) {
+        if (bot.generation?.advancedProvider || bot.generation?.fallbackProvider) {
+          deck.stopBot(bot.id)
+          safeLog('warn','模型路由已变化，请核对配置后重新启动机器人',{botId:bot.id})
+        }
+      }
+      current = { ...current, routes:nextCfg.routes }
+    }
     if (JSON.stringify(current.sharedBudget) !== JSON.stringify(nextCfg.sharedBudget)) {
       deck.setSharedBudget(nextCfg.sharedBudget ?? null)
     }
@@ -565,6 +575,7 @@ export function createDaemonHost({
             promptTokens: b.rt.session.promptTokens,
             completionTokens: b.rt.session.completionTokens,
             messages: b.rt.session.messages,
+            ...(b.rt.session.costUnits ? {costUnits:b.rt.session.costUnits} : {}),
           },
           // 孤儿旧段 + 复用后新段：两段不相交，**求和**（Task 5 审查裁定；
           // core 无 lifetime 注入口，不许私改 deck.lifetime）

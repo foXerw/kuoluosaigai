@@ -42,7 +42,18 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
   const roomError = ref('')
   const joining = ref(false)
   const canSend = computed(() => status.value === 'open' && joined.value && !joining.value)
+  const responding = ref(null), opinions = ref({})
+  let typingTimer
+  function clearSignals() {
+    clearTimeout(typingTimer)
+    responding.value = null
+    opinions.value = {}
+  }
+  function vote(id, rating) {
+    if (canSend.value) sendFrame({type:'opinion',roomId:currentRoom.value,id,rating})
+  }
   function resetMembership() {
+    clearSignals()
     joined.value = false
     finishRoomAction()
     roomError.value = ''
@@ -217,6 +228,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
 
   function handleJoined(frame) {
     const duplicate = joined.value && currentRoom.value === frame.roomId && selfId.value === frame.selfId
+    if (!duplicate) clearSignals()
     joined.value = true
     finishRoomAction()
     roomError.value = ''
@@ -312,6 +324,19 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
           rooms.value = addRoom(frame.roomId)
         }
         break
+      case 'responding':
+        if (joined.value && frame.roomId === currentRoom.value && (frame.active ||
+          (responding.value?.id === frame.id && responding.value?.nick === frame.nick))) {
+          clearTimeout(typingTimer)
+          responding.value = frame.active ? {id:frame.id,nick:frame.nick} : null
+          typingTimer = setTimeout(()=>{responding.value=null},30000)
+        }
+        break
+      case 'opinion-sent':
+        if (frame.roomId === currentRoom.value && typeof frame.id === 'string') {
+          opinions.value = Object.fromEntries([...Object.entries(opinions.value).filter(([id])=>id!==frame.id).slice(-99),[frame.id,frame.rating]])
+        }
+        break
       case 'presence':
         if (frame.roomId === currentRoom.value) {
           online.value = frame.online
@@ -320,6 +345,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
         break
       case 'join':
       case 'leave':
+        if (frame.type === 'leave' && frame.roomId === currentRoom.value && frame.nick === responding.value?.nick) responding.value = null
         if (frame.roomId === currentRoom.value) pushSys(frame.roomId, frame)
         break
       case 'message':
@@ -491,9 +517,11 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
     status.value = 'closed'
   }
 
+  onBeforeUnmount(clearSignals)
   onBeforeUnmount(disconnect)
 
   return {
+    responding, opinions, vote,
     status,
     error,
     nick,

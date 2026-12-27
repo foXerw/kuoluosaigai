@@ -44,7 +44,7 @@ const BOT_ID_RE = /^[a-z0-9-]{1,32}$/ // Q3：id 必填且稳定，改名=变更
 // 私房固定 6 位；四个公共房是 5–8 位（amber/magenta/setsubun/nebula）。R15：仅形状。
 
 
-const TOP_KEYS = ['name', 'serverUrl', 'provider', 'limits', 'ownerNick', 'bots', 'remoteBotBudget', 'requireRemoteBudget', 'sharedBudget']
+const TOP_KEYS = ['routes', 'name', 'serverUrl', 'provider', 'limits', 'ownerNick', 'bots', 'remoteBotBudget', 'requireRemoteBudget', 'sharedBudget']
 const PROVIDER_KEYS = ['baseUrl', 'apiKey', 'model']
 const LIMITS_KEYS = ['globalHourlyMessages', 'quietHours', 'startupQuietMs']
 const QUIET_HOURS_KEYS = ['from', 'to']
@@ -306,6 +306,24 @@ export function validateConfig(raw) {
   if (errors.length > 0) return { ok: false, errors, cfg: null }
 
   const cfg = { name: raw.name, serverUrl, provider, bots }
+  if (raw.routes !== undefined) {
+    if (!isPlainObject(raw.routes) || Object.keys(raw.routes).length > 16) errors.push('routes: 请配置最多 16 个服务商')
+    else {
+      cfg.routes = {}
+      for (const [id,route] of Object.entries(raw.routes)) {
+        if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id) || Object.hasOwn(Object.prototype,id) || !isPlainObject(route) ||
+          Object.keys(route).some(k=>!['baseUrl','apiKey'].includes(k)) ||
+          typeof route.baseUrl !== 'string' || !HTTP_URL_RE.test(route.baseUrl) ||
+          typeof route.apiKey !== 'string' || !route.apiKey.trim()) errors.push('routes: 服务商标识、地址或密钥无效')
+        else cfg.routes[id] = { baseUrl:route.baseUrl, apiKey:route.apiKey }
+      }
+    }
+  }
+  for (const bot of bots) for (const type of ['advanced','fallback']) {
+    const id = bot.generation?.[type+'Provider']
+    if (id && !Object.hasOwn(cfg.routes || {},id)) errors.push('routes: 模型绑定的服务商未配置')
+  }
+  if (errors.length) return { ok:false, errors, cfg:null }
   if (raw.sharedBudget) cfg.sharedBudget = { ...raw.sharedBudget }
   if (raw.remoteBotBudget) cfg.remoteBotBudget = { ...raw.remoteBotBudget }
   if (raw.requireRemoteBudget) cfg.requireRemoteBudget = true
