@@ -98,6 +98,8 @@ const USAGE = [
   '用法：',
   '  saigai-bot run [--config <路径>] [--data-dir <路径>] [--once]',
   '      前台运行 daemon；--once 只跑一轮（启动+一次收敛+关停）即退，供调试与 CI。',
+  '  saigai-bot usage <机器人ID> [unbilled | charged UTC日期 输入tokens 输出tokens 费用] [--confirm 预览码] [--data-dir <路径>]',
+  '      只读核对或预览未结算请求。核对服务商账单并停止 daemon 后，凭预览码备份并应用。',
   '  saigai-bot validate <配置文件>',
   '      不连网，只做加载与纯数据校验（编辑器/CI 用）。',
   '  saigai-bot doctor [--config <路径>] [--data-dir <路径>]',
@@ -609,6 +611,10 @@ export async function main(argv, deps) {
   const args = Array.isArray(argv) ? argv : []
   const cmd = args[0]
   const rest = args.slice(1)
+  if (cmd === 'usage') {
+    const { usageCommand } = await import('./usage.js')
+    return usageCommand(rest, d, path.join(d.homedir(), DEFAULT_DATA_SUBDIR))
+  }
   if (cmd === 'run') return runCommand(rest, d)
   if (cmd === 'validate') return validateCommand(rest, d)
   if (cmd === 'doctor') return doctorCommand(rest, d)

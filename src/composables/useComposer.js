@@ -61,7 +61,7 @@ export function useComposer(chat) {
     if (type === 'sent') return
     state.errorId = id
     state.error = type === 'rate' ? '发送太快，请稍后重试' :
-      msg === 'too long' ? '消息超过 280 字' : '未确认送达，请检查后重试'
+      msg === 'too long' ? '消息超过 280 字' : '未确认送达，重发可能重复，请先检查聊天记录'
     if (!state.draft) {
       state.draft = text
       state.retry = { text, id }
@@ -87,14 +87,15 @@ export function useComposer(chat) {
     const state = editor.value
     const text = state.draft
     if (!chat.canSend.value || !length.value || length.value > LIMIT || state.sending || !chat.currentRoom.value) return
-    const id = (state.retry?.text === text && state.retry.id) || requestId()
+    const retryId = state.retry?.text === text && state.retry.id
+    const id = retryId || requestId()
     const timer = setTimeout(() => settle({ requestId: id }), 10000)
     inflight.set(id, { state, text, timer })
     state.sending = true
     state.draft = ''
     state.retry = null
     state.error = ''
-    if (!chat.send(text.trim(), id)) settle({ requestId: id })
+    if (!chat.send(text.trim(), id, !!retryId)) settle({ requestId: id })
   }
 
   function interrupt() {

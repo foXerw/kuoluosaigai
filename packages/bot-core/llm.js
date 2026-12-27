@@ -74,7 +74,7 @@ async function requestOnce({ fetchImpl, url, headers, body, timeoutMs, onRejecte
   try {
     let res
     try {
-      res = await fetchImpl(url, { method: 'POST', headers, body, signal: ac.signal })
+      res = await fetchImpl(url, { method: 'POST', headers, body, redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer', signal: ac.signal })
     } catch (err) {
       if (err && err.name === 'AbortError') throw new LlmError('timeout', `${timeoutMs}ms`)
       throw new LlmError('network', err && err.name ? String(err.name) : 'unknown')

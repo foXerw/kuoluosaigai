@@ -383,3 +383,11 @@ describe('R24 bots[].hourlyBudget：透传与校验（已接线，非摆设）',
     expect(r.cfg.bots[0].hourlyBudget).toBe(0)
   })
 })
+
+it('validates the remote default and rejects a malformed mandatory budget policy', () => {
+  const remoteBotBudget = { input: 1, output: 3, requests: 3, limit: 1, dailyLimit: 2, autoResume: true }
+  const raw = { ...minimalRaw(), remoteBotBudget, requireRemoteBudget: true }
+  expect(validateConfig(raw).cfg).toMatchObject({ remoteBotBudget, requireRemoteBudget: true })
+  expect(validateConfig({ ...raw, requireRemoteBudget: 'false' }).ok).toBe(false)
+  expect(validateConfig({ ...raw, remoteBotBudget: { ...remoteBotBudget, limit: 0 } }).ok).toBe(false)
+})

@@ -74,6 +74,7 @@
           :providers="mappedProviders"
           :show-watch="false"
           @start="act(store.startBot(bot.id))"
+          @start-unbudgeted="act(store.startBot(bot.id, true))"
           @stop="act(store.stopBot(bot.id))"
           @switch-room="(rid) => act(store.switchRoom(bot.id, rid))"
           @clear-buffer="act(store.clearBuffer(bot.id))"
@@ -90,7 +91,7 @@
         <input v-model="form.persona" class="remote__field" placeholder="人格" />
         <input v-model="form.room" class="remote__field" placeholder="房间 ID" spellcheck="false" />
         <button class="remote__add-go" type="submit" :disabled="!canAdd">+ 添加</button>
-        <p class="remote__note">&gt; 新 bot 使用这台 daemon 的 provider/key 立即生效；它只是运行时条目，daemon 重启后以配置文件为准（可能消失）。</p>
+        <p class="remote__note">&gt; 新 bot 使用设备的服务商和默认预算。请在启动前核对费用上限；它只是运行时条目，daemon 重启后以配置文件为准（可能消失）。</p>
       </form>
     </section>
   </div>
@@ -153,6 +154,8 @@ export default {
         rt: {
           status: b.status || 'stopped',
           budgetPending: b.limits?.pending,
+          providerPending: b.limits?.providerPending,
+          unbudgeted: b.limits?.unbudgeted,
           attempts: b.limits?.attempts,
           spending: b.limits?.spending,
           spendingError: b.limits?.spendingError,

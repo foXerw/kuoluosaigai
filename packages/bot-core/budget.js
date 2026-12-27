@@ -41,8 +41,29 @@ export function estimatedCost(b, session) {
   return amount(charge(b, session))
 }
 
-// Only validated numeric prices and counters cross the device boundary.
-export function budgetStatus({ rt, budget, hourlyBudget }) {
+// Only project the display counters. Never rewrite the ledger or clear a
+// pending reservation just because a status client crossed midnight.
+export function periodAmounts(spending, now = Date.now()) {
+  if (!spending) return null
+  const day = new Date(now).toISOString().slice(0, 10)
+  const source = spending.day || day // Older remote snapshots are already projected.
+  return {
+    today: source < day ? 0 : spending.today,
+    month: source.slice(0, 7) < day.slice(0, 7) ? 0 : spending.month,
+  }
+}
+
+export function restartState({ rt, budget, hourlyBudget, providerId, model }) {
+  const providerPending = !!rt.providerChanged ||
+    ('activeProviderId' in rt && (rt.activeProviderId !== providerId || rt.activeModel !== model))
+  const pending = ('activeHourlyCap' in rt && rt.activeHourlyCap !== (hourlyBudget ?? RHYTHM_DEFAULTS.hourlyCap)) ||
+    ('activeBudget' in rt && !sameBudget(rt.activeBudget, budget))
+  return { providerPending, pending }
+}
+
+// Only validated prices, counters and safe status fields cross the device boundary.
+export function budgetStatus(bot, now = Date.now()) {
+  const { rt, budget, hourlyBudget } = bot
   const configured = hourlyBudget ?? RHYTHM_DEFAULTS.hourlyCap
   const active = 'activeBudget' in rt ? rt.activeBudget : budget
   const hourlyCap = rt.activeHourlyCap ?? configured
@@ -53,12 +74,12 @@ export function budgetStatus({ rt, budget, hourlyBudget }) {
     spendingError: !!rt.spendingError,
     reasonCode: reasons.has(rt.reasonCode) ? rt.reasonCode : null,
     resumeAt: Number.isFinite(rt.resumeAt) ? rt.resumeAt : null,
-    spending: rt.spending ? { today: rt.spending.today, month: rt.spending.month } : null,
+    spending: periodAmounts(rt.spending, now),
     lastErrorKind: ['auth', 'rate', 'server', 'timeout', 'network', 'bad-response'].includes(rt.lastErrorKind)
       ? rt.lastErrorKind : null,
     lastLatencyMs: Number.isFinite(rt.lastLatencyMs) ? rt.lastLatencyMs : null,
     lastSuccessAt: Number.isFinite(rt.lastSuccessAt) ? rt.lastSuccessAt : null,
     consecutiveFailures: Number.isSafeInteger(rt.consecutiveFailures) ? rt.consecutiveFailures : 0,
-    pending: hourlyCap !== configured || !sameBudget(active, budget),
+    ...restartState(bot),
   }
 }

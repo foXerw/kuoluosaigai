@@ -10,7 +10,8 @@
 
     <p v-if="bot.rt.error" class="bot-card__error">&gt; {{ bot.rt.error }}</p>
     <p v-else-if="reason" class="bot-card__error" role="status">{{ reason }}</p>
-    <p v-if="resumeTime" class="bot-card__hint">暂停调用 · 预计 {{ resumeTime }} UTC 恢复</p>
+    <p v-if="providerPending" role="status" class="bot-card__hint">服务商或模型已修改，请重新启动机器人。</p>
+    <p v-if="resumeTime && !providerPending && !budgetPending" class="bot-card__hint">暂停调用 · 预计 {{ resumeTime }} UTC 恢复</p>
 
     <div class="bot-card__meta">
       <label class="bot-card__room">
@@ -41,8 +42,8 @@
     </p>
     <p v-if="!uncertain && (activeBudget?.dailyLimit || activeBudget?.monthlyLimit)" class="bot-card__hint">
       UTC 费用
-      <span v-if="activeBudget.dailyLimit"> · 今日 {{ displayAmount(bot.rt.spending?.today) }} / {{ activeBudget.dailyLimit }}</span>
-      <span v-if="activeBudget.monthlyLimit"> · 本月 {{ displayAmount(bot.rt.spending?.month) }} / {{ activeBudget.monthlyLimit }}</span>
+      <span v-if="activeBudget.dailyLimit"> · 今日 {{ displayAmount(period?.today) }} / {{ activeBudget.dailyLimit }}</span>
+      <span v-if="activeBudget.monthlyLimit"> · 本月 {{ displayAmount(period?.month) }} / {{ activeBudget.monthlyLimit }}</span>
     </p>
     <p v-if="budgetWarning" role="status" class="bot-card__hint">{{ budgetWarning }}</p>
     <p v-if="bot.rt.spendingError" class="bot-card__error">用量未能持久保存，请检查存储和服务商账单。</p>
@@ -55,8 +56,16 @@
       <span v-if="bot.rt.consecutiveFailures"> · 连续失败 {{ bot.rt.consecutiveFailures }} 次</span>
       <span v-if="utc(bot.rt.lastSuccessAt)"> · 最近成功 {{ utc(bot.rt.lastSuccessAt) }} UTC</span>
     </p>
+    <p v-if="bot.rt.unbudgeted" class="bot-card__hint" role="status">
+      未设置费用上限，小时发言限制不能限制模型费用。
+      <span v-if="bot.rt.unbudgeted === 'blocked'">请先由设备主人配置默认预算，再重新创建。</span>
+    </p>
+    <div v-if="confirmCost && bot.rt.unbudgeted === 'confirm' && !startDisabled" class="bot-card__ops">
+      <button type="button" @click="confirmCost = false">取消</button>
+      <button type="button" class="bot-card__confirm-cost" @click="confirmCost = false; $emit('start-unbudgeted')">确认无金额上限启动</button>
+    </div>
     <footer class="bot-card__ops">
-      <button class="bot-card__start" :disabled="startDisabled" @click="$emit('start')">▶ 启动</button>
+      <button class="bot-card__start" :disabled="startDisabled || bot.rt.unbudgeted === 'blocked'" @click="bot.rt.unbudgeted ? confirmCost = true : $emit('start')">▶ 启动</button>
       <button class="bot-card__stop" :disabled="stopDisabled" @click="$emit('stop')">■ 停止</button>
       <button v-if="showWatch" class="bot-card__expand" @click="expanded = !expanded">
         {{ expanded ? '收起观战' : '展开观战' }}
@@ -129,7 +138,7 @@
 // store 调用归 BotDeck（props 只有 {bot, providers}，不摸 store）。
 // 观战窗数据 = bot.bufferFrames()（store.getBuffer 的委托糖），rt.rev 是刷新信号；
 // B9：error 文案按 runner 契约永不含 key，卡片也只渲染 provider 的 name，不碰 apiKey。
-import { RHYTHM_DEFAULTS, estimatedCost, validBudget, sameBudget, nearLimit, reasonText } from 'kuoluosaigai-bot-core'
+import { RHYTHM_DEFAULTS, estimatedCost, validBudget, restartState, periodAmounts, nearLimit, reasonText } from 'kuoluosaigai-bot-core'
 
 const RUNNING_STATUSES = ['connecting', 'open', 'cooling'] // 本 tab 在跑（error 不算）
 const STATUS_LABELS = {
@@ -148,18 +157,28 @@ export default {
     // P3c：远端观战缓冲不经过中继（dev-state 只有运行态），远端面板隐藏观战区
     showWatch: { type: Boolean, default: true },
   },
-  emits: ['start', 'stop', 'request-stop', 'switch-room', 'clear-buffer', 'update', 'remove'],
+  emits: ['start', 'start-unbudgeted', 'stop', 'request-stop', 'switch-room', 'clear-buffer', 'update', 'remove'],
   data() {
     return {
+      clock: Date.now(),
       expanded: false,
       confirming: false,
+      confirmCost: false,
       limitEnabled: false, pricing: {},
       editing: false,
       roomDraft: '',
       draft: { name: '', persona: '', chattiness: 50, providerId: null, model: '', temperature: 0.7 },
     }
   },
+  mounted() {
+    if (this.showWatch) this.clockTimer = setInterval(() => { this.clock = Date.now() }, 15000)
+  },
+  beforeUnmount() { clearInterval(this.clockTimer) },
   computed: {
+    period() { return periodAmounts(this.bot.rt.spending, this.clock) },
+    providerPending() {
+      return this.showWatch ? restartState(this.bot).providerPending : this.bot.rt.providerPending
+    },
     reason() { return reasonText(this.bot.rt.reasonCode) },
     uncertain() {
       return this.bot.rt.spendingError ||
@@ -180,12 +199,13 @@ export default {
     },
     budgetPending() {
       if (!this.showWatch) return this.bot.rt.budgetPending
-      return !sameBudget(this.activeBudget, this.bot.budget)
+      return restartState(this.bot).pending
     },
     budgetWarning() {
       const budget = this.activeBudget
       if (!budget || this.uncertain || this.reason) return ''
-      const { spending, attempts, session } = this.bot.rt
+      const { attempts, session } = this.bot.rt
+      const spending = this.period
       const caps = [
         ['本月费用', spending?.month, budget.monthlyLimit],
         ['今日费用', spending?.today, budget.dailyLimit],

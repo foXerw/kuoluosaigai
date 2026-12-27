@@ -42,7 +42,7 @@
 
 import { createIdleScheduler, RHYTHM_DEFAULTS } from './rhythm.js'
 import { createSpending } from './spending.js'
-import { sameBudget } from './budget.js'
+import { restartState } from './budget.js'
 import { createBotRunner } from './runner.js'
 import { createGate, createHourAccountor, parseClock } from './schedule.js'
 import { HEARTBEAT_MS } from './timing.js'
@@ -264,8 +264,14 @@ export function createDeck({
     updateProvider(id, patch = {}) {
       const p = store.providers.find((x) => x.id === id)
       if (!p) return false
-      if (storage.isPresent && ['apiKey', 'baseUrl'].some(k => k in patch && patch[k] !== p[k])) {
-        for (const bot of store.bots) if (bot.providerId === id) stopBotInternal(bot.id)
+      if (['apiKey', 'baseUrl'].some(k => k in patch && patch[k] !== p[k])) {
+        for (const bot of store.bots) {
+          if (bot.providerId !== id) continue
+          if (storage.isPresent) stopBotInternal(bot.id)
+          // Never put keys or fingerprints in runtime diagnostics. Once a
+          // credential snapshot is invalidated, only a new runner can use it.
+          else if (running.has(bot.id)) bot.rt.providerChanged = true
+        }
       }
       for (const k of ['name', 'baseUrl', 'apiKey']) {
         if (k in patch) p[k] = String(patch[k] ?? '')
@@ -405,6 +411,9 @@ export function createDeck({
       rt.session = { promptTokens: 0, completionTokens: 0, messages: 0 }
       rt.hourCount = 0
       rt.rev = 0
+      rt.providerChanged = false
+      rt.activeProviderId = item.providerId
+      rt.activeModel = item.model
       rt.activeBudget = item.budget ? { ...item.budget } : null
       rt.activeHourlyCap = item.hourlyBudget ?? RHYTHM_DEFAULTS.hourlyCap
       rt.attempts = 0
@@ -706,8 +715,6 @@ export function createDeck({
 
   function makeRunnerOpts(item) {
     const budget = item.budget ? { ...item.budget } : null
-    const model = item.model
-    const providerId = item.providerId
     const provider = store.providers.find((p) => p.id === item.providerId) || {}
     return {
       bot: pick(item, BOT_CFG_KEYS), // 纯配置快照（rt 不进 runner）
@@ -720,9 +727,11 @@ export function createDeck({
       WebSocketImpl: deps.WebSocketImpl,
       sleep: deps.sleep,
       canRun: () => checkOwnership(item.id),
-      canResume: () => sameBudget(budget, item.budget) && model === item.model && providerId === item.providerId &&
-        item.rt.activeHourlyCap === (item.hourlyBudget ?? RHYTHM_DEFAULTS.hourlyCap) &&
-        (!storage.canStart || storage.canStart(item.id)),
+      providerCurrent: () => !restartState(item).providerPending,
+      canResume: () => {
+        const { pending, providerPending } = restartState(item)
+        return !pending && !providerPending && (!storage.canStart || storage.canStart(item.id))
+      },
       spending: storage.readSpending ? createSpending(storage, item.id, budget, now) : null,
       onDiagnostic: patch => Object.assign(item.rt, patch),
       // 一个 runner 对应一次启动。迟到响应不再向当前会话发布状态。

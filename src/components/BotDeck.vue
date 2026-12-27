@@ -44,7 +44,7 @@
           <input v-model="prov.apiKey" class="deck__key-input" type="password" placeholder="API key" autocomplete="off" spellcheck="false" />
           <button class="deck__prov-add" type="button" @click="submitProvider">+ ADD</button>
         </form>
-        <p class="deck__note">&gt; token 只存本机浏览器，页面代码直连 AI 服务商（model 在各 bot 上选）。</p>
+        <p class="deck__note">&gt; token 只存本机浏览器，页面直连 AI 服务商。同源脚本可读取本地密钥，请使用限额专用密钥，勿在共享设备保存。</p>
         <p v-if="provError" class="deck__errline">&gt; {{ provError }}</p>
         <ul class="deck__plist">
           <li v-for="p in store.providers" :key="p.id" class="deck__prov">

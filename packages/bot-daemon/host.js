@@ -441,6 +441,17 @@ export function createDaemonHost({
       }
     }
 
+    // A temporary remote bot may now be declared in the local file. Retire
+    // its old runner before promoting the ID, preserving its usage ledger.
+    for (const item of deck.bots.slice()) {
+      if (current.bots.some(bot => bot.id === item.id)) continue
+      if (diff.added.includes(item.id)) {
+        deck.stopBot(item.id)
+        deck.removeBot(item.id)
+      } else if (nextCfg.requireRemoteBudget && !item.budget) {
+        deck.stopBot(item.id)
+      }
+    }
     for (const id of diff.added) {
       const bot = findBotCfg(nextCfg, id)
       if (!bot) continue
@@ -514,6 +525,7 @@ export function createDaemonHost({
       safeLog('warn', 'provider 配置变化：新 apiKey/baseUrl 已写入 deck provider' + (modelFanout ? '，新 model 已扇出至全部存活 bot（updateBot，不碰连接）' : '') + '；在场 runner 为启动期快照，将于各 bot 下次重启时生效（本次不主动断线）。', { providerChanged: true })
     }
     current = nextCfg
+    try { pushState() } catch { safeLog('warn', '配置变更后设备状态推送失败，等待下次刷新') }
     return report
   }
 
@@ -535,7 +547,11 @@ export function createDaemonHost({
           status: b.rt.status,
           nick: b.rt.nick || b.nick || null,
           hourCount: b.rt.hourCount,
-          limits: budgetStatus(b),
+          limits: {
+            ...budgetStatus(b, now()),
+            ...(!b.budget && !current.bots.some(c => c.id === b.id)
+              ? { unbudgeted: current.requireRemoteBudget ? 'blocked' : 'confirm' } : {}),
+          },
           session: {
             promptTokens: b.rt.session.promptTokens,
             completionTokens: b.rt.session.completionTokens,

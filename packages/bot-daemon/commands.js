@@ -144,7 +144,11 @@ export function createCommandHandler({ deck, runtime, getConfig }) {
           }
           if (findBot(id)) return fail('exists') // core addBot 不去重，重复 id 会毁 runner/lifetime 键
           const cfg = getConfig()
+          // Budget policy is owned by this device, never by command args.
+          if (cfg.bots?.some(b => b.id === id)) return fail('该 ID 已被设备配置占用')
+          if (cfg.requireRemoteBudget && !cfg.remoteBotBudget) return fail('请先在设备上设置远程机器人默认预算')
           const cfg0 = {
+            ...(cfg.remoteBotBudget ? { budget: { ...cfg.remoteBotBudget } } : {}),
             id,
             name: botName,
             persona: typeof a.persona === 'string' ? a.persona : '',
@@ -199,7 +203,13 @@ export function createCommandHandler({ deck, runtime, getConfig }) {
         }
         case 'bot.start': {
           if (!validId(a.id)) return fail('bad args')
-          if (!findBot(a.id)) return fail('not found')
+          const bot = findBot(a.id)
+          if (!bot) return fail('not found')
+          const cfg = getConfig()
+          if (!bot.budget && !cfg.bots?.some(b => b.id === a.id)) {
+            if (cfg.requireRemoteBudget) return fail('设备要求设置金额预算，请重新创建机器人')
+            if (a.confirmUnbudgeted !== true) return fail('此机器人未设置费用上限，请确认后启动')
+          }
           Promise.resolve(deck.startBot(a.id)).catch(() => {})
           return ok()
         }

@@ -408,7 +408,7 @@ export function createRemoteStore({
     },
     refreshSessions: requestSessions,
     revokeSession,
-    startBot: (id) => command('bot.start', { id }),
+    startBot: (id, confirmUnbudgeted = false) => command('bot.start', confirmUnbudgeted ? { id, confirmUnbudgeted: true } : { id }),
     stopBot: (id) => command('bot.stop', { id }),
     updateBot: (id, patch) => command('bot.update', { id, ...patch }),
     addBot: (cfg) => command('bot.add', cfg),

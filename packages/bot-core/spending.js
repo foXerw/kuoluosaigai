@@ -10,38 +10,7 @@ export function createSpending(storage, id, budget, now) {
   let reservation = null
 
   function read() {
-    const day = new Date(now()).toISOString().slice(0, 10)
-    const old = storage.readSpending(id)
-    if (old != null && (!/^\d{4}-\d{2}-\d{2}$/.test(old.day) || old.day > day ||
-      ![old.today, old.month].every(n => Number.isFinite(n) && n >= 0) ||
-      ![old.promptTokens, old.completionTokens].every(n => Number.isSafeInteger(n) && n >= 0) ||
-      typeof old.dayUnknown !== 'boolean' || typeof old.monthUnknown !== 'boolean' ||
-      ('pending' in old && !/^[0-9a-f]{32}$/.test(old.pending)))) {
-      throw new Error('Invalid usage record')
-    }
-    function restore(key, same) {
-      if (!same) return 0n
-      const raw = old[key + 'Units']
-      // Legacy records accumulated binary floats (e.g. 0.09999999999999999).
-      if (raw === undefined) return units(Number(old[key].toPrecision(15)))
-      if (typeof raw !== 'string' || !/^\d{1,330}$/.test(raw) || amount(BigInt(raw)) !== old[key]) {
-        throw new Error('Inconsistent amount')
-      }
-      return BigInt(raw)
-    }
-    const sameDay = old?.day === day
-    const sameMonth = old?.day.slice(0, 7) === day.slice(0, 7)
-    const today = restore('today', sameDay)
-    const month = restore('month', sameMonth)
-    return {
-      day, today: amount(today), month: amount(month),
-      todayUnits: String(today), monthUnits: String(month),
-      dayUnknown: sameDay && old.dayUnknown,
-      monthUnknown: sameMonth && old.monthUnknown,
-      promptTokens: old?.promptTokens ?? 0,
-      completionTokens: old?.completionTokens ?? 0,
-      ...(old?.pending ? { pending: old.pending } : {}),
-    }
+    return normalizeUsage(storage.readSpending(id), new Date(now()).toISOString().slice(0, 10))
   }
 
   function inspect() {
@@ -115,4 +84,38 @@ export function createSpending(storage, id, budget, now) {
   }
 
   return { inspect, reserve, record: settle, cancel: () => reservation && settle(null) }
+}
+
+export function normalizeUsage(old, day) {
+  if (old != null && (!/^\d{4}-\d{2}-\d{2}$/.test(old.day) || old.day > day ||
+    new Date(old.day).toISOString().slice(0, 10) !== old.day ||
+    ![old.today, old.month].every(n => Number.isFinite(n) && n >= 0) ||
+    ![old.promptTokens, old.completionTokens].every(n => Number.isSafeInteger(n) && n >= 0) ||
+    typeof old.dayUnknown !== 'boolean' || typeof old.monthUnknown !== 'boolean' ||
+    ('pending' in old && !/^[0-9a-f]{32}$/.test(old.pending)))) {
+    throw new Error('Invalid usage record')
+  }
+  function restore(key, same) {
+    if (!same) return 0n
+    const raw = old[key + 'Units']
+    // Legacy records accumulated binary floats (e.g. 0.09999999999999999).
+    if (raw === undefined) return units(Number(old[key].toPrecision(15)))
+    if (typeof raw !== 'string' || !/^\d{1,330}$/.test(raw) || amount(BigInt(raw)) !== old[key]) {
+      throw new Error('Inconsistent amount')
+    }
+    return BigInt(raw)
+  }
+  const sameDay = old?.day === day
+  const sameMonth = old?.day.slice(0, 7) === day.slice(0, 7)
+  const today = restore('today', sameDay)
+  const month = restore('month', sameMonth)
+  return {
+    day, today: amount(today), month: amount(month),
+    todayUnits: String(today), monthUnits: String(month),
+    dayUnknown: sameDay && old.dayUnknown,
+    monthUnknown: sameMonth && old.monthUnknown,
+    promptTokens: old?.promptTokens ?? 0,
+    completionTokens: old?.completionTokens ?? 0,
+    ...(old?.pending ? { pending: old.pending } : {}),
+  }
 }

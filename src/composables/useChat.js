@@ -326,7 +326,13 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
         // 仅当前房入缓存（服务器只发同房消息，这里是防御性双保险）
         if (frame.roomId === currentRoom.value) {
           if (frame.nick !== nick.value) onMessage?.()
-          cache.append(frame.roomId, frame) // 帧只读引用入缓存
+          // A private self echo proves acceptance even if the following
+          // 'sent' frame is lost. Never retain the ID in forwarded history.
+          if (frame.requestId) {
+            const { requestId, ...message } = frame
+            if (frame.nick === nick.value) onReceipt?.({ type: 'sent', requestId })
+            cache.append(frame.roomId, message)
+          } else cache.append(frame.roomId, frame)
           cacheRev.value += 1
         }
         break
@@ -434,10 +440,10 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
     return requestRoom({ type: 'create' })
   }
 
-  function send(text, requestId) {
+  function send(text, requestId, retry = false) {
     if (!canSend.value || !currentRoom.value || pendingRoomAction) return false
     if (requestId) {
-      return sendFrame({ type: 'message', text, badge, requestId, roomId: currentRoom.value })
+      return sendFrame({ type: 'message', text, badge, requestId, privateEcho: true, retry, roomId: currentRoom.value })
     }
     return sendFrame({ type: 'message', text, badge })
   }

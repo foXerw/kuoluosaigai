@@ -1,3 +1,4 @@
+import { createPeriodGuard } from './period.js'
 import { validBudget, estimatedCost, reasonText } from './budget.js'
 // BotRunner（Task 7 / spec §8.3、§9）：单 bot 编排器——把 connection/buffer/rhythm/
 // prompt/llm 串成完整发言管道：入站帧处置 → 决策 → 延迟 → LLM → 发送 → 记账上报。
@@ -70,7 +71,7 @@ function between(rng, [lo, hi]) {
  *   rng?: () => number, now?: () => number, sleep?: (ms: number) => Promise<void>,
  *   WebSocketImpl?: typeof WebSocket, fetchImpl?: typeof fetch,
  *   onState?: (patch: object) => void,
- *   canRun?: () => boolean,
+ *   canRun?: () => boolean, canResume?: () => boolean, providerCurrent?: () => boolean,
  *   onLateUsage?: (usage: { promptTokens: number, completionTokens: number }) => void,
  *   onDiagnostic?: (patch: object) => void,
  *   onEvent?: (type: 'activity'|'nick'|'stopped'|'error'|'warn', payload?: any) => void,
@@ -99,6 +100,7 @@ export function createBotRunner({
   fetchImpl = globalThis.fetch,
   canRun = () => true,
   canResume = () => true,
+  providerCurrent = () => true,
   onLateUsage,
   spending,
   onDiagnostic,
@@ -135,58 +137,16 @@ export function createBotRunner({
   const budget = bot.budget
   let unpriced = false
   const periodic = !!(budget?.dailyLimit || budget?.monthlyLimit)
-  let resumeAt = null
-  let resumeTimer = null
-
   function sessionGuard() {
     if (unpriced) return 'unpriced'
     return budget && (!validBudget(budget) || requests >= budget.requests ||
       estimatedCost(budget, session) >= budget.limit) ? 'session' : null
   }
 
-  function checkPeriod(state) {
-    if (!state?.reason) {
-      if (state?.totals) onDiagnostic?.({ spending: state.totals, reasonCode: null, resumeAt: null })
-      return true
-    }
-    const { code, reason, resetAt, totals } = state
-    if (budget.autoResume && (code === 'daily' || code === 'monthly') && resetAt > now() && !sessionGuard()) {
-      // Stay in the room and retain the session counters. Never queue a
-      // reply while paused. Bound the timer to avoid 32-bit month overflow.
-      pendingJob = null
-      resumeAt = resetAt
-      onDiagnostic?.({ reasonCode: code, resumeAt, spending: totals })
-      onEvent?.('warn', { reason: reasonText(code), resumeAt })
-      clearTimeout(resumeTimer)
-      resumeTimer = setTimeout(wake, Math.min(resetAt - now(), 3600000))
-    } else {
-      if (code === 'storage') onDiagnostic?.({ spendingError: true })
-      stop(reason, true, code || 'storage')
-    }
-    return false
-  }
-
-  function wake() {
-    if (!started || !resumeAt) return
-    if (now() < resumeAt) {
-      resumeTimer = setTimeout(wake, Math.min(resumeAt - now(), 3600000))
-      return
-    }
-    resumeAt = null
-    if (!canRun()) return
-    if (!canResume()) return stop(reasonText('config'), true, 'config')
-    const blocked = sessionGuard()
-    if (blocked) return stop(reasonText(blocked), true, blocked)
-    checkPeriod(spending.inspect())
-  }
-
-  function paused() {
-    if (resumeAt && now() >= resumeAt) {
-      clearTimeout(resumeTimer)
-      wake()
-    }
-    return !!resumeAt || !started
-  }
+  const { checkPeriod, paused, cancel: cancelResume } = createPeriodGuard({
+    budget, spending, now, sessionGuard, isRunning: () => started, canRun, canResume,
+    discardQueued: () => { pendingJob = null }, onDiagnostic, onEvent, stop,
+  })
 
   function checkBudget() {
     const blocked = sessionGuard()
@@ -449,6 +409,10 @@ export function createBotRunner({
           onRejected: () => spending?.cancel?.(),
           beforeRequest() {
             if (!started || epoch !== roomEpoch || rhythm.cooldownRemaining() || !canRun()) throw new Error('Cancelled')
+            if (!providerCurrent()) {
+              stop(reasonText('config'), true, 'config')
+              throw new Error('Provider changed')
+            }
             checkBudget()
             requestedAt = now()
           },
@@ -708,8 +672,7 @@ export function createBotRunner({
     if (!started) return
     started = false
     fatal = isFatal
-    clearTimeout(resumeTimer)
-    resumeAt = null
+    cancelResume()
     onDiagnostic?.({ reasonCode, resumeAt: null })
     if (isFatal && reasonText(reasonCode) && !['auth', 'room', 'rate'].includes(reasonCode)) {
       onEvent?.('warn', { reason: reasonText(reasonCode) })

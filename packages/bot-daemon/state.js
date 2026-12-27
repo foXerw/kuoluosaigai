@@ -274,6 +274,7 @@ export function createFileStateStore({ dir, fileName = 'state.json' }) {
     removeItem,
     readOrphans,
     readSpending,
+    spendingFile,
     writeSpending,
     path: filePath,
   }

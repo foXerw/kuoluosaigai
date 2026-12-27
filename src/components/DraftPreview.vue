@@ -63,4 +63,7 @@ async function copy(text, index) {
   border: 1px solid currentColor; cursor: pointer; padding: 5px 8px; margin: 4px 6px 4px 0;
 }
 .draft .danger { color: #ff968c; }
+@media (pointer: coarse), (max-width: 720px) {
+  .draft button { min-width: 44px; min-height: 44px; margin-right: 10px; }
+}
 </style>

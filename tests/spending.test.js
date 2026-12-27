@@ -44,3 +44,13 @@ it('keeps free text, ledger identifiers and provider details out of remote healt
   expect(status).toMatchObject({ lastSuccessAt: 123, lastLatencyMs: 6, consecutiveFailures: 2 })
   expect(JSON.stringify(status)).not.toContain('secret')
 })
+
+it('refreshes idle display totals at UTC boundaries without erasing uncertain charges', () => {
+  const spending = { day: '2026-05-30', today: 2, month: 5, pending: 'private' }
+  const bot = { rt: { spending, reasonCode: 'unsettled' } }
+  expect(budgetStatus(bot, Date.parse('2026-05-31')).spending).toEqual({ today: 0, month: 5 })
+  expect(budgetStatus(bot, Date.parse('2026-06-01'))).toMatchObject({
+    spending: { today: 0, month: 0 }, reasonCode: 'unsettled',
+  })
+  expect(spending).toEqual({ day: '2026-05-30', today: 2, month: 5, pending: 'private' })
+})

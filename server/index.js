@@ -1,4 +1,5 @@
 import http from 'node:http'
+import { createReceipts } from './receipts.js'
 import { assetsReady, serveStatic } from './static.js'
 import path from 'node:path'
 import crypto from 'node:crypto'
@@ -142,9 +143,9 @@ export function createServer(opts = {}) {
   const clients = new Map() // ws -> { connId, nick, roomId, times, joinFails, creates, switches }
   const rooms = new Map() // roomId -> Set<ws>
   const byConnId = new Map() // selfId(connId) -> ws：history-res 点对点路由用，入房登记、断连删除
-  // Only random request IDs are retained. An acknowledgement lost during a
+  // Only request digests and expiry times are retained. An acknowledgement lost during a
   // reconnect can be retried without broadcasting the same text a second time.
-  const receipts = new Map()
+  const receipts = createReceipts(roomsFile + '.receipts', now)
   const globalCreates = [] // 服务端级建房滑窗（跨连接）
   let connSeq = 0
   let msgSeq = 0
@@ -406,6 +407,7 @@ export function createServer(opts = {}) {
           createRoom(ws, info)
           break
         case 'message': {
+          if (!ready) break // the drain snapshot has already been sealed
           const requestId = typeof frame.requestId === 'string' && /^[a-z0-9-]{1,64}$/i.test(frame.requestId)
             ? frame.requestId : null
           const receipt = requestId ? { requestId } : {}
@@ -414,7 +416,7 @@ export function createServer(opts = {}) {
             break
           }
           const key = requestId && info.roomId + '/' + requestId
-          if (key && receipts.get(key) > now()) {
+          if (key && receipts.has(key, frame.retry === true)) {
             send(ws, { type: 'sent', requestId })
             break
           }
@@ -440,15 +442,13 @@ export function createServer(opts = {}) {
             badge: Array.from(asStr(frame.badge)).slice(0, 32).join(''),
             text,
           }
-          // Keep the correlation ID private. Only the originating bot needs
-          // it to reconcile its optimistic local line with the canonical echo.
-          const correlate = info.bot && requestId
+          // Only send the private echo to clients that strip its correlation
+          // ID before offering history to another member.
+          const correlate = (info.bot || frame.privateEcho === true) && requestId
           sendToRoom(info.roomId, message, correlate ? ws : null)
           if (correlate) send(ws, { ...message, requestId })
           if (key) {
-            receipts.delete(key)
-            if (receipts.size >= 4096) receipts.delete(receipts.keys().next().value)
-            receipts.set(key, now() + 120000)
+            receipts.add(key)
             send(ws, { type: 'sent', requestId })
           }
           break
@@ -520,7 +520,10 @@ export function createServer(opts = {}) {
   })
 
   // 保活心跳：每 HEARTBEAT_MS 扫描，无 pong 回应的死链被 terminate（触发 close → 清理 clients/rooms）
-  const heartbeat = setInterval(() => sweepClients(wss.clients), HEARTBEAT_MS)
+  const heartbeat = setInterval(() => {
+    sweepClients(wss.clients)
+    receipts.sweep()
+  }, HEARTBEAT_MS)
 
   // The gateway has switched to the ready slot before retiring this process.
   // Drain both chat and device sockets through their normal close handlers.
@@ -529,6 +532,7 @@ export function createServer(opts = {}) {
     if (closing) return closing
     ready = false
     clearInterval(heartbeat)
+    if (drain) receipts.publish()
     closing = new Promise(resolve => {
       const sockets = [...wss.clients]
       const batches = drain ? Math.min(8, sockets.length) : 1

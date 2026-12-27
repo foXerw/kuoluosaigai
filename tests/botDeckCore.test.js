@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest'
-import { createNullLease, createDeck, CONFIG_KEY, SCHEMA_VERSION, HEARTBEAT_MS, HOUR_MS } from 'kuoluosaigai-bot-core'
+import { budgetStatus, createNullLease, createDeck, CONFIG_KEY, SCHEMA_VERSION, HEARTBEAT_MS, HOUR_MS } from 'kuoluosaigai-bot-core'
 
 // Mapish —— createTabLease 的 storage 注入契约就是 {getItem,setItem,removeItem}
 // 三个方法（见 src/bots/lease.js），这里自建一个 Map 封装，不引新测试依赖。
@@ -749,3 +749,28 @@ describe('R24 hourlyBudget：normalizeCfg / persist 往返 / runner 快照', () 
     deck.dispose()
   })
 })
+
+it.each([{ apiKey: 'rotated' }, { baseUrl: 'https://new.invalid' }, { model: 'next' }])(
+  'invalidates a running snapshot when %j changes and repins it on restart', async patch => {
+    const seen = []
+    const deck = createDeck({ storage: new Mapish(),
+      deps: { createRunner: o => { seen.push(o); return fakeRunner() } } })
+    try {
+      deck.addProvider({ id: 'daemon', baseUrl: 'https://old.invalid', apiKey: 'old' })
+      deck.addBot({ id: 'nova', providerId: 'daemon', model: 'stub', roomId: 'nebula' })
+      await deck.startBot('nova')
+      expect(seen[0].canResume()).toBe(true)
+      if (patch.model) deck.updateBot('nova', patch)
+      else deck.updateProvider('daemon', patch)
+      expect(seen[0].providerCurrent()).toBe(false)
+      expect(seen[0].canResume()).toBe(false)
+      const limits = budgetStatus(deck.bots[0])
+      expect(limits.providerPending).toBe(true)
+      expect(JSON.stringify(limits)).not.toContain('rotated')
+      deck.stopBot('nova')
+      await deck.startBot('nova')
+      expect(seen[1].canResume()).toBe(true)
+      expect(budgetStatus(deck.bots[0]).providerPending).toBe(false)
+      expect(patch.model ? seen[1].bot : seen[1].provider).toMatchObject(patch)
+    } finally { deck.dispose() }
+  })

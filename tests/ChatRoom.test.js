@@ -330,6 +330,27 @@ describe('ChatRoom', () => {
     w.unmount() // 清掉 online>1 触发的 2s 历史窗口定时器
   })
 
+  it('treats a private self echo as acceptance without leaking the request ID into history', async () => {
+    const w = mountRoom()
+    await flush()
+    const s = MockSocket.instances[0]
+    s.emit({ type: 'assign', nick: 'ANON-AAAA' })
+    s.emit({ type: 'joined', roomId: 'setsubun', online: 1, selfId: 1 })
+    await w.vm.$nextTick()
+    await w.get('.chat__field').setValue('hello')
+    await w.get('form').trigger('submit')
+    const frame = framesOf(s).find(f => f.type === 'message')
+    expect(frame.privateEcho).toBe(true)
+    s.emit({ type: 'message', roomId: 'setsubun', text: 'hello', nick: 'ANON-AAAA',
+      requestId: frame.requestId, ts: Date.now(), id: 'a1' })
+    await w.vm.$nextTick()
+    expect(w.find('.chat__delivery').exists()).toBe(false)
+    s.emit({ type: 'history-req', roomId: 'setsubun', from: 7 })
+    const reply = framesOf(s).find(f => f.type === 'history-res')
+    expect(JSON.stringify(reply)).toContain('hello')
+    expect(JSON.stringify(reply)).not.toContain(frame.requestId)
+  })
+
   it('submits on enter, sends a message frame with badge, and clears the field', async () => {
     const w = mountRoom()
     await flush()

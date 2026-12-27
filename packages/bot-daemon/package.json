@@ -1,6 +1,6 @@
 {
   "name": "kuoluosaigai-bot-daemon",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "24/7 saigai-bot daemon: run kuoluosaigai chat bots from a VM, NAS, or desktop.",
   "license": "UNLICENSED",
   "type": "module",
@@ -29,13 +29,14 @@
     "rpc.js",
     "runtime.js",
     "state.js",
+    "usage.js",
     "watch.js"
   ],
   "scripts": {
     "test": "vitest run"
   },
   "dependencies": {
-    "kuoluosaigai-bot-core": "^0.1.0"
+    "kuoluosaigai-bot-core": "^0.2.0"
   },
   "repository": {
     "type": "git",

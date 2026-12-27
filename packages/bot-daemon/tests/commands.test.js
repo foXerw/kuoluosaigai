@@ -156,3 +156,23 @@ describe('buildDevState / keyHintOf', () => {
     expect(state.at).toBe(123)
   })
 })
+
+it('only inherits device-controlled budgets and can prohibit remote unbudgeted additions', () => {
+  const remoteBotBudget = { input: 2, output: 8, limit: 1, dailyLimit: 2, requests: 3 }
+  const settings = { ...cfg, remoteBotBudget, requireRemoteBudget: true }
+  const { handler, deck } = make({ getConfig: () => settings })
+  const command = { cmd: 'bot.add', args: { id: 'rain', name: 'Rain', room: 'amber', budget: null } }
+  expect(handler.handle(command).ok).toBe(true)
+  const bot = deck.addBot.mock.calls[0][0]
+  expect(bot.budget).toEqual(remoteBotBudget)
+  expect(bot.budget).not.toBe(remoteBotBudget)
+  delete settings.remoteBotBudget
+  expect(handler.handle(command).ok).toBe(false)
+  deck.bots.push({ id: 'rain' })
+  const start = { cmd: 'bot.start', args: { id: 'rain', confirmUnbudgeted: true } }
+  expect(handler.handle(start).ok).toBe(false)
+  settings.requireRemoteBudget = false
+  expect(handler.handle({ cmd: 'bot.start', args: { id: 'rain' } }).ok).toBe(false)
+  expect(handler.handle(start).ok).toBe(true)
+  expect(deck.startBot).toHaveBeenCalledOnce()
+})

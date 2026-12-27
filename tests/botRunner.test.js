@@ -113,6 +113,7 @@ function makeRunner(opts = {}) {
     fetchImpl,
     canRun: opts.canRun,
     canResume: opts.canResume,
+    providerCurrent: opts.providerCurrent,
     spending: opts.spending,
     onLateUsage: opts.onLateUsage,
     onDiagnostic: opts.onDiagnostic,
@@ -194,6 +195,17 @@ describe('createBotRunner', () => {
     expect(ctx.fetchImpl).toHaveBeenCalledOnce()
     expect(ctx.diagnostics.reasonCode).toBe('unsettled')
     expect(ctx.spending.inspect().code).toBe('unsettled')
+  })
+
+  it('checks the provider snapshot before retrying and does not reserve the stale request', async () => {
+    const ctx = metered({}, {
+      providerCurrent: vi.fn().mockReturnValueOnce(true).mockReturnValue(false),
+      fetchImpl: vi.fn(async () => httpError(503)),
+    })
+    await ctx.ask(land(ctx))
+    expect(ctx.fetchImpl).toHaveBeenCalledOnce()
+    expect(ctx.diagnostics.reasonCode).toBe('config')
+    expect(ctx.spending.inspect().code).toBeUndefined()
   })
 
   it('releases a rejected request before retry but never resets the attempt count', async () => {

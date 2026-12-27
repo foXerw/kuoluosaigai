@@ -200,3 +200,32 @@ describe('host P3b 设备链路', () => {
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'runtime.json'), 'utf8')).rooms).toEqual({})
   })
 })
+
+it('immediately shows the invalidated provider on the paired device, without forwarding the key', async () => {
+  makeHost()
+  await host.boot()
+  link.paired.mockReturnValue(true)
+  const provider = { ...cfg.provider, apiKey: 'new-test-key' }
+  await host.converge({ ...cfg, provider })
+  const state = link.pushState.mock.calls.at(-1)[0]
+  expect(state.bots[0].limits.providerPending).toBe(true)
+  expect(JSON.stringify(state)).not.toContain(provider.apiKey)
+})
+
+it('applies strict mode to a live temporary bot and promotes its ID to a single configured bot', async () => {
+  makeHost()
+  await host.boot()
+  const args = { id: 'rain', room: 'amber', name: 'Rain', persona: '向导' }
+  expect(captured.onCommand({ cmd: 'bot.add', args }).ok).toBe(true)
+  const rain = () => host.snapshot().bots.filter(b => b.id === args.id)
+  expect(rain()[0].limits.unbudgeted).toBe('confirm')
+  expect(captured.onCommand({ cmd: 'bot.start', args: { id: args.id, confirmUnbudgeted: true } }).ok).toBe(true)
+  await Promise.resolve()
+  const strict = { ...cfg, requireRemoteBudget: true }
+  await host.converge(strict)
+  expect(rain()[0]).toMatchObject({ status: 'stopped', limits: { unbudgeted: 'blocked' } })
+  const budget = { input: 1, output: 2, limit: 1, requests: 4 }
+  await host.converge({ ...strict, bots: [...cfg.bots, { ...args, budget }] })
+  expect(rain()).toHaveLength(1)
+  expect(rain()[0].limits.budget).toEqual(budget)
+})

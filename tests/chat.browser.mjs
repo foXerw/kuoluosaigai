@@ -212,6 +212,10 @@ test('a full private room still allows explicit draft recovery and discard at 32
   await row.getByText('复制草稿').click()
   await row.getByText('请选中文字手动复制').waitFor()
   await row.getByText('丢弃草稿').click()
+  for (const action of await row.locator('.draft button').all()) {
+    const box = await action.boundingBox()
+    assert.ok(box.width >= 44 && box.height >= 44)
+  }
   await row.getByText('取消').click()
   assert.equal(await row.locator('.drawer__remove').isDisabled(), true)
   assert.equal(await field.inputValue(), '')
@@ -359,7 +363,7 @@ test('mobile downloads use the actual server, satisfy daemon validation and reje
   assert.deepEqual(errors, [])
 })
 
-test('draining an old slot reunites a private room through the same gateway without sending its draft', { timeout: 45000 }, async t => {
+async function gatewayFixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'kuo-drain-'))
   const files = { roomsFile: join(root, 'rooms.log'), devicesFile: join(root, 'devices.json') }
   const blue = createServer(files)
@@ -386,6 +390,11 @@ test('draining an old slot reunites a private room through the same gateway with
   const port = proxy.address().port
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined })
   const errors = []
+  return { browser, errors, port, next, blue, switchSlot: () => { target = next } }
+}
+
+test('draining an old slot reunites a private room through the same gateway without sending its draft', { timeout: 45000 }, async t => {
+  const { browser, errors, port, next, blue, switchSlot } = await gatewayFixture(t)
   const a = await enterRoom(browser, errors, port, 390)
   await a.getByRole('button', { name: '新建房间并邀请' }).click()
   await a.locator('.drawer__row--private.is-current .drawer__share').click()
@@ -394,7 +403,7 @@ test('draining an old slot reunites a private room through the same gateway with
   const field = a.locator('.chat__field')
   await field.fill('保留这条草稿')
   assert.equal((await fetch('http://127.0.0.1:' + next + '/readyz')).status, 204)
-  target = next
+  switchSlot()
   const b = await enterRoom(browser, errors, port, 320, id)
   await b.locator('.chat__chan').filter({ hasText: id }).waitFor()
   await blue.drain()
@@ -407,5 +416,57 @@ test('draining an old slot reunites a private room through the same gateway with
   await b.locator('.chat__field').press('Enter')
   await a.locator('.chat__body').filter({ hasText: '已收到' }).waitFor()
   for (const page of [a, b]) assert.equal(await page.locator('.chat__body').count(), 2)
+  assert.deepEqual(errors, [])
+})
+
+test('a lost receipt and a manual resend across a drain do not duplicate a message', { timeout: 45000 }, async t => {
+  const { browser, errors, port, blue, switchSlot } = await gatewayFixture(t)
+  const a = await browser.newPage({ viewport: { width: 390, height: 740 }, reducedMotion: 'reduce' })
+  a.setDefaultTimeout(10000)
+  a.on('pageerror', e => errors.push(e.message))
+  await a.addInitScript(() => {
+    window.dropped = 0
+    window.WebSocket = class extends WebSocket {
+      constructor(...args) {
+        super(...args)
+        this.addEventListener('message', e => {
+          const frame = JSON.parse(e.data)
+          if (window.dropped >= 2) return
+          if (frame.type === 'sent') {
+            e.stopImmediatePropagation()
+            window.dropped++
+          } else if (window.dropped === 1 && frame.type === 'message' && frame.requestId) {
+            e.stopImmediatePropagation()
+          }
+        })
+      }
+    }
+  })
+  await a.goto('http://127.0.0.1:' + port + '/#room=nebula')
+  await a.locator('.boot__hint').click()
+  await a.locator('.gate').click()
+  const b = await enterRoom(browser, errors, port, 320)
+  const field = a.locator('.chat__field')
+  await a.locator('.chat__meta').filter({ hasText: '2 online' }).waitFor()
+  for (const [index, text] of ['只丢回执', '回显和回执都丢失'].entries()) {
+    await field.fill(text)
+    await field.press('Enter')
+    await b.locator('.chat__body').filter({ hasText: text }).waitFor()
+    await a.waitForFunction(n => window.dropped === n, index + 1)
+    if (!index) {
+      assert.equal(await field.inputValue(), '')
+      assert.equal(await a.locator('.chat__delivery').count(), 0)
+      await a.waitForTimeout(1100)
+    }
+  }
+  switchSlot()
+  await blue.drain()
+  for (const page of [a, b]) await page.locator('.chat__meta').filter({ hasText: '2 online' }).waitFor()
+  assert.equal(await field.inputValue(), '回显和回执都丢失')
+  await a.getByText(/重发可能重复/).waitFor()
+  await field.press('Enter')
+  await a.waitForFunction(() => window.dropped === 2 && !document.querySelector('.chat__delivery') &&
+    !document.querySelector('.chat__field').value)
+  assert.equal(await b.locator('.chat__body').filter({ hasText: '回显和回执都丢失' }).count(), 1)
   assert.deepEqual(errors, [])
 })

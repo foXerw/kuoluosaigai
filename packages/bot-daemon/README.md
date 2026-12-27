@@ -38,6 +38,7 @@ saigai-bot validate ./saigai-bot.config.js
 saigai-bot doctor                # 出网/TLS/时钟/配置/WS 实测
 saigai-bot run --config ./saigai-bot.config.js --data-dir ./data
 saigai-bot status --data-dir ./data
+saigai-bot usage nova --data-dir ./data  # 换成实际机器人 ID，查看周期账本与未结算状态
 ```
 
 ## 配对手机 / 撤销

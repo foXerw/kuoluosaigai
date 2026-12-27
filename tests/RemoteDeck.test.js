@@ -36,6 +36,21 @@ const bot = {
 }
 
 describe('RemoteDeck', () => {
+  it('requires an explicit cost confirmation and hides stale automatic resume estimates', async () => {
+    const store = makeStore({
+      selectedDevice: { deviceId: 'd1', name: 'lab-vm' }, status: 'open', online: true,
+      bots: [{ ...bot, limits: { unbudgeted: 'confirm', providerPending: true, resumeAt: 12345 } }],
+    })
+    const w = mount(RemoteDeck, { props: { store } })
+    expect(w.text()).toContain('服务商或模型已修改')
+    expect(w.text()).not.toContain('预计')
+    await w.get('.bot-card__start').trigger('click')
+    expect(store.startBot).not.toHaveBeenCalled()
+    await w.get('.bot-card__confirm-cost').trigger('click')
+    expect(store.startBot).toHaveBeenCalledWith('b1', true)
+    w.unmount()
+  })
+
   it('uses the running daemon limits and never guesses a missing cap', () => {
     function panel(limits) {
       const store = makeStore({

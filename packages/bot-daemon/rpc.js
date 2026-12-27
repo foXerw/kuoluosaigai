@@ -413,7 +413,8 @@ function statusRender(o, snap, dataDir) {
           (b.limits ? '/' + b.limits.hourlyCap + ' | 请求 ' + b.limits.attempts +
             (b.limits.budget ? '/' + b.limits.budget.requests + ' | 费用上限 ' + b.limits.budget.limit : '') +
             (reasonText(b.limits.reasonCode) ? ' | ' + reasonText(b.limits.reasonCode) : '') +
-            (b.limits.resumeAt ? ' | 预计恢复 ' + new Date(b.limits.resumeAt).toISOString() : '') +
+            (b.limits.providerPending ? ' | 服务商或模型已修改，请重新启动机器人' : '') +
+            (b.limits.resumeAt && !b.limits.providerPending && !b.limits.pending ? ' | 预计恢复 ' + new Date(b.limits.resumeAt).toISOString() : '') +
             (b.limits.pending ? ' | 额度变更待重启机器人' : '') : '') +
           ' | 会话 p' +
           (s.promptTokens !== undefined ? s.promptTokens : '?') +

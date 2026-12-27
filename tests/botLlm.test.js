@@ -90,6 +90,7 @@ describe('chatCompletion 成功路径', () => {
     expect(init.headers['Content-Type']).toBe('application/json')
     expect(JSON.parse(init.body)).toEqual({ model: 'gpt-x', temperature: 0.9, messages })
     expect(init.signal).toBeInstanceOf(AbortSignal)
+    expect(init).toMatchObject({ redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer' })
   })
 
   it('baseUrl 无尾斜杠同样拼接；自定义 temperature 透传；usage 缺失 → tokens 为 0', async () => {

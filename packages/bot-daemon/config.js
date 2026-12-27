@@ -44,7 +44,7 @@ const BOT_ID_RE = /^[a-z0-9-]{1,32}$/ // Q3：id 必填且稳定，改名=变更
 // 私房固定 6 位；四个公共房是 5–8 位（amber/magenta/setsubun/nebula）。R15：仅形状。
 
 
-const TOP_KEYS = ['name', 'serverUrl', 'provider', 'limits', 'ownerNick', 'bots']
+const TOP_KEYS = ['name', 'serverUrl', 'provider', 'limits', 'ownerNick', 'bots', 'remoteBotBudget', 'requireRemoteBudget']
 const PROVIDER_KEYS = ['baseUrl', 'apiKey', 'model']
 const LIMITS_KEYS = ['globalHourlyMessages', 'quietHours', 'startupQuietMs']
 const QUIET_HOURS_KEYS = ['from', 'to']
@@ -290,9 +290,17 @@ export function validateConfig(raw) {
     })
   }
 
+  if ('remoteBotBudget' in raw && (!isPlainObject(raw.remoteBotBudget) || !validBudget(raw.remoteBotBudget))) {
+    errors.push('remoteBotBudget: 远程新增机器人的默认预算无效，请检查单价、请求数与金额上限')
+  }
+  if ('requireRemoteBudget' in raw && typeof raw.requireRemoteBudget !== 'boolean') {
+    errors.push('requireRemoteBudget: 必须为布尔值')
+  }
   if (errors.length > 0) return { ok: false, errors, cfg: null }
 
   const cfg = { name: raw.name, serverUrl, provider, bots }
+  if (raw.remoteBotBudget) cfg.remoteBotBudget = { ...raw.remoteBotBudget }
+  if (raw.requireRemoteBudget) cfg.requireRemoteBudget = true
   if (limits !== null && Object.keys(limits).length > 0) cfg.limits = limits
   if (typeof raw.ownerNick === 'string') cfg.ownerNick = raw.ownerNick
   return { ok: true, errors, cfg }

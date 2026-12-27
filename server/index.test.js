@@ -89,18 +89,18 @@ describe('chat server', () => {
     conn.ws.send(JSON.stringify(frame))
   }
 
-  it('sends a correlated echo only to the originating bot', async () => {
+  it.each([true, false])('keeps the private echo on the originating socket (bot %s)', async bot => {
     await boot()
     const a = await connect()
     const b = await connect()
     await nextFrame(a.received)
     await nextFrame(b.received)
-    send(a, { type: 'join', roomId: 'amber', bot: true })
+    send(a, { type: 'join', roomId: 'amber', bot })
     await nextFrame(a.received)
     await joinRoom(b, 'amber')
     await nextFrame(a.received)
     await nextFrame(a.received)
-    send(a, { type: 'message', roomId: 'amber', requestId: 'private', text: 'answer', badge: 'BOT·Nova' })
+    send(a, { type: 'message', roomId: 'amber', requestId: 'private', privateEcho: !bot, text: 'answer', badge: 'BOT·Nova' })
     const publicFrame = await nextFrame(b.received)
     expect(publicFrame.requestId).toBeUndefined()
     expect(await nextFrame(a.received)).toEqual({ ...publicFrame, requestId: 'private' })
