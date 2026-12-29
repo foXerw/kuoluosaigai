@@ -56,7 +56,8 @@
       <span v-if="bot.rt.consecutiveFailures"> · 连续失败 {{ bot.rt.consecutiveFailures }} 次</span>
       <span v-if="utc(bot.rt.lastSuccessAt)"> · 最近成功 {{ utc(bot.rt.lastSuccessAt) }} UTC</span>
     </p>
-    <p v-if="bot.rt.deliveryError" role="status">{{ ({estimate:'预估费用超过可用额度，本轮未调用。',limit:'本轮发言额度不足。',provider:'路由服务商不可用，请检查配置。'})[bot.rt.deliveryError] || '回复过长，本轮未发出，请缩小问题范围。' }}</p>
+    <p v-if="bot.rt.waitingUntil" role="status">等待分钟额度，整轮暂未发送，可取消。</p>
+    <p v-if="bot.rt.deliveryError"  role="status">{{ ({room:'当前房间未获准调用模型。',partial:'只确认了部分回答，请检查房间后再决定是否重发。',unconfirmed:'回执未齐，不会自动重发。',rejected:'消息未获服务端确认。',estimate:'预估费用超过可用额度，本轮未调用。',limit:'本轮发言额度不足。',provider:'路由服务商不可用，请检查配置。'})[bot.rt.deliveryError] || '回复过长，本轮未发出，请缩小问题范围。' }}</p>
     <p v-if="showWatch && bot.rt.intent" class="bot-card__hint">
       {{ bot.rt.intent }} · {{ bot.rt.modelUsed || '正在选择模型' }}
       <span v-if="bot.rt.estimatedRequest != null"> · 预估 {{ displayAmount(bot.rt.estimatedRequest) }}</span>
@@ -127,6 +128,9 @@
         话痨度 {{ draft.chattiness }}
         <input v-model.number="draft.chattiness" class="bot-card__chattiness-input" type="range" min="0" max="100" />
       </label>
+      <p class="bot-card__hint" v-if="showWatch">自动回复可能向 {{ destinations }} 发送本房近期发言、启用的记忆和匹配资料。回复会在房间公开。</p>
+      <details class="model-access">
+        <summary>服务商与基础模型 · {{ draft.model || '未选择' }}</summary>
       <label>
         Provider
         <select v-model="draft.providerId" class="bot-card__provider-select">
@@ -139,9 +143,11 @@
         Temperature {{ draft.temperature }}
         <input v-model.number="draft.temperature" class="bot-card__temp-input" type="range" min="0" max="2" step="0.1" />
       </label>
+      </details>
       <fieldset v-if="showWatch">
         <label><input type="checkbox" v-model="limitEnabled"> 启用单次运行预算</label>
-        <template v-if="limitEnabled">
+        <details v-if="limitEnabled" open>
+          <summary>费用、请求次数与周期上限</summary>
           <label>费用上限 <input type="number" min="0" step="any" v-model.number="pricing.limit"></label>
           <label>输入单价 / 百万 tokens <input type="number" min="0" step="any" v-model.number="pricing.input"></label>
           <label>输出单价 / 百万 tokens <input type="number" min="0" step="any" v-model.number="pricing.output"></label>
@@ -150,13 +156,15 @@
           <label>每月费用上限（可选）<input type="number" min="0" step="any" v-model.number="pricing.monthlyLimit"></label>
           <label v-if="pricing.dailyLimit || pricing.monthlyLimit"><input type="checkbox" v-model="pricing.autoResume"> 周期额度重置后自动恢复（UTC，不重置单次运行额度）</label>
           <small>日、月额度按 UTC 结算，同一机器人重启后继续累计。请用同一币种。估算达到上限后阻止下次调用，末次可能超额。单次额度每次启动重新计算。</small>
-        </template>
+        </details>
       </fieldset>
       <div v-if="showWatch" class="bot-card__ops">
         <button type="button" class="bot-card__generation" :aria-expanded="generationOpen" @click="generationOpen = !generationOpen">对话与模型设置</button>
       </div>
       <fieldset v-if="showWatch && generationOpen" class="generation-settings">
         <ModelOptions v-model="generation" :providers="providers" />
+        <details>
+          <summary>协议、上下文与模型切换</summary>
         <label>模型接口
           <select v-model="generation.protocol">
             <option value="chat">Chat · max_tokens</option>
@@ -164,19 +172,26 @@
             <option value="responses">Responses</option>
           </select>
         </label>
+        <label>允许调用模型的房间 <input v-model.trim="generation.allowedRooms" maxlength="512" placeholder="房间 ID，以空格分隔。留空不限制"></label>
+        <small>适用于主模型、进阶和备用接口，配置导出会包含此房间列表。</small>
         <label>上下文字符预算 <input v-model.number="generation.contextChars" type="number" min="512" max="16000"></label>
-        <label>输出 token 上限 <input v-model.number="generation.maxTokens" type="number" min="16" max="8192"></label>
         <label>进阶模型 <input v-model.trim="generation.advancedModel" maxlength="128" placeholder="复杂问题、图片、音频和检索，可留空"></label>
+        <label>备用模型 <input v-model.trim="generation.fallbackModel" maxlength="128" placeholder="可选独立接口，可留空"></label>
+        </details>
+        <label>输出 token 上限 <input v-model.number="generation.maxTokens" type="number" min="16" max="8192"></label>
+        <details>
+          <summary>知识库与文档 · {{ generation.knowledge.length }} 字</summary>
         <label>知识库（每行一条，最多 12000 字）
           <textarea v-model="generation.knowledge" rows="3" maxlength="12000" placeholder="例如 周六活动集合地点在西湖东门"></textarea>
         </label>
-        <label>追加本地资料 · TXT / MD / PDF
-          <input type="file" accept=".txt,.md,.markdown,.pdf" @change="importText" :disabled="reading">
+        <label>追加本地资料 · TXT / MD / CSV / TSV / PDF
+          <input type="file" accept=".txt,.md,.markdown,.pdf,.csv,.tsv" @change="importText" :disabled="reading">
         </label>
         <small v-if="fileNotice" role="status">{{ fileNotice }}</small>
         <small>此机器人各房间共享资料，命中内容发给选中的服务商，导出包含知识库。导入后请检查内容再保存。</small>
-        <label>备用模型 <input v-model.trim="generation.fallbackModel" maxlength="128" placeholder="同一服务商，可留空"></label>
+        </details>
         <label><input type="checkbox" v-model="generation.stream"> 流式预览</label>
+        <label v-if="generation.stream"><input type="checkbox" v-model="generation.shareDraft"> 向点名者实时显示草稿（最多 280 字，未完成的内容也会经过聊天服务）</label>
         <label><input type="checkbox" v-model="generation.memory"> 房间独立记忆</label>
         <small>话题摘录仅存内存，空闲 20 分钟后失效。备用模型用于限流、服务错误或输入能力不匹配。设置在下次启动后生效。</small>
         <p v-if="!generationValid" role="alert">请核对生成参数和成对单价。上下文 512 至 16000 字符，输出 16 至 8192 tokens。</p>
@@ -251,6 +266,15 @@ export default {
       }
       if (!prices.dailyLimit && !prices.monthlyLimit) delete prices.autoResume
       return prices
+    },
+    destinations() {
+      const ids=[this.draft.providerId]
+      for(const key of ['advanced','fallback'])
+        if(this.generation[key+'Model'] && this.generation[key+'Provider']) ids.push(this.generation[key+'Provider'])
+      return [...new Set(ids)].map(id=>{
+        const p=this.providers.find(p=>p.id===id)
+        try { return p.name+' ('+new URL(p.baseUrl).origin+')' } catch { return '未配置的服务商' }
+      }).join('、')
     },
     generationValid() { return validGeneration(this.generation) },
     budgetValid() { return validBudget(this.normalizedPricing) },
@@ -572,9 +596,12 @@ export default {
     font-size: 13px;
   }
   .bot-card__room { flex-wrap: wrap; }
+  .bot-card__edit details { min-width:0; width:100% }
   .bot-card__edit fieldset { min-width: 0; }
   .bot-card__edit input, .bot-card__edit select { max-width: 100%; }
 }
+.bot-card__edit summary { cursor:pointer; padding:12px 0; overflow-wrap:anywhere }
+.bot-card__edit .bot-card__save { position:sticky;bottom:0;background:#092313;z-index:1;min-height:44px }
 .bot-card__edit .generation-settings { display: grid; gap: 10px; min-width: 0; }
 .bot-card__edit .generation-settings label { display: block; min-height: 44px; line-height: 1.65; }
 .bot-card__edit .generation-settings input:not([type=checkbox]),

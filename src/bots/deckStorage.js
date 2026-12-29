@@ -84,6 +84,18 @@ export function createDeckStorage(storage, setFlag, locks) {
       r.values.length > 12 || r.values.some(x => typeof x !== 'string' || x.length > 320))) throw Error('保存的房间资料不可读')
     return rows
   }
+  function saveRoom(id,room,patch) {
+    if(storage.memoryOnly) return false
+    try {
+      const rows=pinnedRooms(id)
+      const entry={values:[],...rows.find(r=>r.room===room),room,...patch}
+      const next=rows.filter(r=>r.room!==room)
+      if(entry.values.length || entry.events?.length) next.push(entry)
+      const raw=JSON.stringify(next)
+      storage.setItem(pinKey(id),raw)
+      return raw===storage.getItem(pinKey(id))
+    } catch { setFlag('storageDegraded',true); return false }
+  }
   let baseline
   let original
   let pending
@@ -156,16 +168,14 @@ export function createDeckStorage(storage, setFlag, locks) {
       try { return pinnedRooms(id).find(r => r.room === room)?.values || [] }
       catch { setFlag('storageDegraded', true); return [] }
     },
-    savePins(id, room, values) {
-      if (storage.memoryOnly) return false
+    savePins(id,room,values) { return saveRoom(id,room,{values}) },
+    readEvents(id,room) {
       try {
-        const rows = pinnedRooms(id).filter(r => r.room !== room)
-        if (values.length) rows.push({ room, values })
-        const raw = JSON.stringify(rows)
-        storage.setItem(pinKey(id), raw)
-        return raw === storage.getItem(pinKey(id))
-      } catch { setFlag('storageDegraded', true); return false }
+        const events=pinnedRooms(id).find(r=>r.room===room)?.events
+        return Array.isArray(events) ? events : []
+      } catch { setFlag('storageDegraded',true); return [] }
     },
+    saveEvents(id,room,events) { return saveRoom(id,room,{events}) },
     removePins(id) {
       try { storage.removeItem(pinKey(id)) } catch { setFlag('storageDegraded', true) }
     },
@@ -197,10 +207,11 @@ export function createDeckStorage(storage, setFlag, locks) {
         if (!equal(baseline.sharedBudget, disk.sharedBudget)) return false
         const bot = baseline.bots.find(b => b.id === id)
         if (!bot || !disk.bots.some(b => b.id === id && b.providerId === bot.providerId)) return false
-        const match = p => p.id === bot.providerId
-        const active = baseline.providers.find(match)
-        const saved = disk.providers.find(match)
-        return active?.baseUrl === saved?.baseUrl && active?.apiKey === saved?.apiKey
+        return [bot.providerId,bot.generation?.advancedProvider,bot.generation?.fallbackProvider].filter(Boolean).every(key=>{
+          const active=baseline.providers.find(p=>p.id===key)
+          const saved=disk.providers.find(p=>p.id===key)
+          return active?.baseUrl===saved?.baseUrl && active?.apiKey===saved?.apiKey
+        })
       })
     },
     canStart(id) {
@@ -208,9 +219,9 @@ export function createDeckStorage(storage, setFlag, locks) {
       return current(disk => {
         if (!equal(baseline.sharedBudget, disk.sharedBudget)) return false
         const bot = baseline.bots.find(b => b.id === id)
-        const provider = p => p.id === bot.providerId
         return !!bot && sameBot(bot, disk.bots.find(b => b.id === id)) &&
-          equal(baseline.providers.find(provider), disk.providers.find(provider))
+          [bot.providerId,bot.generation?.advancedProvider,bot.generation?.fallbackProvider].filter(Boolean)
+            .every(key=>equal(baseline.providers.find(p=>p.id===key),disk.providers.find(p=>p.id===key)))
       }) || conflict()
     },
     setItem(key, raw) {

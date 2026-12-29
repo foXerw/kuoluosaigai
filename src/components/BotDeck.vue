@@ -268,7 +268,7 @@ export default {
     // 同时检查编辑中的引用和持有页实际使用的服务商。
     // 拦截放 UI 层：被 bot 引用时拒删并提示，防止 bot 静默悬空 providerId
     removeProvider(id) {
-      if (this.store.bots.some((b) => b.providerId === id)) {
+      if (this.store.bots.some(b=>[b.providerId,b.generation?.advancedProvider,b.generation?.fallbackProvider].includes(id))) {
         this.provError = '该 provider 正被 bot 引用——请先调整 bot 的 Provider 或删除对应 bot'
         return
       }

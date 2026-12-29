@@ -38,7 +38,7 @@
               <button type="button" @click="vote(m.id,'bad')">需改进</button>
               <button type="button" @click="vote(m.id,'clear')">撤销</button>
               <button type="button" @click="address(m.nick,m.id)">引用纠正</button>
-              <small>{{ opinions[m.id] ? '已转交 · ' + ({good:'有用',bad:'需改进',clear:'撤销'})[opinions[m.id]] : '仅向仍在本房的机器人转交评价。引用纠正会公开发送。' }}</small>
+              <small>{{ opinions[m.id] ? (({good:'已生效 · 有用',bad:'已生效 · 需改进',clear:'已撤销',expired:'该回复已过期或无法接收评价'})[opinions[m.id]] || '已转交，等待机器人确认') : '仅向仍在本房的机器人转交评价。引用纠正会公开发送。' }}</small>
             </details>
           </template>
           <span v-else class="chat__sys">{{ sysText(m) }}</span>
@@ -73,7 +73,9 @@
           {{ draft ? '切换草稿' : '找回草稿' }} ({{ editor.recovery.length }})
         </button>
       </div>
-      <div v-if="responding" role="status" class="chat__delivery">{{ responding.nick }} 正在回复你…</div>
+      <div v-if="responding" role="status" class="chat__delivery">{{ responding.nick }} {{ ({queued:'排队中…',failed:'本轮未能生成回复',limit:'本轮发送额度不足',waiting:'等待发送额度…',partial:'只确认了部分内容，请勿据此行动',unconfirmed:'送达未确认',cancelled:'已取消',rejected:'发送失败','too-long':'内容过长，请要求简短回答'})[responding.phase] || '正在回复你…' }}
+        <span v-if="responding.preview" class="chat__preview">临时预览 · {{ responding.preview }}</span>
+        <button v-if="responding.active && responding.bot" type="button" @click="stopReply">停止回复</button></div>
       <form class="chat__input" @submit.prevent="!composing && onSubmit()">
         <span class="chat__prompt">&gt;</span>
         <input
@@ -352,7 +354,7 @@ export default {
     }, { flush: 'post' })
 
     return {
-      status: chat.status, responding:chat.responding, opinions:chat.opinions, vote:chat.vote,
+      status: chat.status, responding:chat.responding, opinions:chat.opinions, vote:chat.vote, stopReply:chat.stopReply,
       alerts, toggleAlerts, topic, joined: chat.joined, canSend: chat.canSend, roomError: chat.roomError, retryJoin: chat.retryJoin,
       error: chat.error,
       nick: chat.nick,
@@ -600,6 +602,8 @@ export default {
 </style>
 
 <style scoped>
+.chat__body,.chat__preview {white-space:pre-wrap;overflow-wrap:anywhere}
+.chat__preview {display:block;max-height:6em;overflow:auto}
 .chat__opinion { display:inline-block; font-size:12px; max-width:100%; color:#9ac4b0 }
 .chat__opinion summary { cursor:pointer; padding:4px 7px }
 .chat__opinion button { background:#0b1813; color:inherit; min-height:40px; margin:3px 6px 3px 0; border:1px solid currentColor }

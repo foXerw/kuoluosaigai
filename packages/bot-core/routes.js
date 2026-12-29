@@ -3,6 +3,7 @@ import { intentFor } from './intent.js'
 export const profileDefaults = {
   mode: 'adaptive', strategy: 'balanced', preflight: false,
   baseMedia: 'auto', advancedMedia: 'auto', fallbackMedia: 'auto',
+  advancedProtocol:'', fallbackProtocol:'',
   advancedProvider: '', fallbackProvider: '',
   advancedInput: '', advancedOutput: '', fallbackInput: '', fallbackOutput: '',
 }
@@ -13,7 +14,7 @@ export function validProfiles(g) {
   return ['advanced','fallback'].every(key=>{
     const provider = g[key+'Provider']
     const input = g[key+'Input'], output = g[key+'Output']
-    return typeof provider === 'string' && /^[a-zA-Z0-9_.-]{0,80}$/.test(provider) &&
+    return ['','chat','completion','responses'].includes(g[key+'Protocol'] ?? '') && typeof provider === 'string' && /^[a-zA-Z0-9_.-]{0,80}$/.test(provider) &&
       ((input === '' && output === '') || ([input,output].every(n=>Number.isFinite(n) && n>=0 && n<=1e9) &&
         input+output>=1e-12))
   })
@@ -29,7 +30,7 @@ function accepts(capability, media, protocol) {
 // A profile contains a reference to a separately stored connection, never a key.
 export function router({ bot, provider, resolveProvider, settings:g, now }) {
   const stats = new Map()
-  const base = { key:'base', model:bot.model, provider, prices: bot.budget }
+  const base = { key:'base', protocol:g.protocol, model:bot.model, provider, prices: bot.budget }
   function profile(key) {
     if (key==='base') return base
     const model = g[key+'Model']
@@ -38,11 +39,11 @@ export function router({ bot, provider, resolveProvider, settings:g, now }) {
     const connection = id ? resolveProvider?.(id) : provider
     if (!connection?.apiKey || !connection?.baseUrl) return null
     const prices = g[key+'Input'] === '' ? bot.budget : {input:g[key+'Input'],output:g[key+'Output']}
-    return { key, model, provider:connection, prices }
+    return { key, model, protocol:g[key+'Protocol'] || g.protocol, provider:connection, prices }
   }
   function select(job) {
     const intent = intentFor(job,g.mode)
-    const fits = p => p && accepts(g[p.key+'Media'],job.media,g.protocol)
+    const fits = p => p && accepts(g[p.key+'Media'],job.media,p.protocol)
     const live = p => !(stats.get(p.key)?.until > now())
     const options = [base,profile('advanced')].filter(fits)
     const ready = options.filter(live)

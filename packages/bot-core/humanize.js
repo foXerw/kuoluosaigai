@@ -189,8 +189,25 @@ export function planReply(text, { rng = Math.random, allowSegments = true } = {}
   const segments = []
   let line = ''
   const parts = splitSegments(trimmed, Number.MAX_SAFE_INTEGER)
+  if (trimmed.includes('\n') && charLength(trimmed)>MAX_TEXT) {
+    // Break at complete lines, retaining the newline and the next line's indentation.
+    const rows=trimmed.match(/[^\n]*\n|[^\n]+$/g) || []
+    for (const row of rows.flatMap(s=>charLength(s)>MAX_TEXT
+      ? s.split(/(?<=[。！？!?])(?=[^\n])/u) : [s])) {
+      if (charLength(row)>MAX_TEXT) return { silent:true,segments:[],tooLong:true }
+      if (charLength(line+row)>MAX_TEXT) {
+        if (!line.trim()) return {silent:true,segments:[],tooLong:true}
+        segments.push(line)
+        line=''
+      }
+      line+=row
+    }
+    if (line) segments.push(line)
+    return segments.length>(allowSegments ? HUMANIZE_DEFAULTS.maxSegments : 1)
+      ? {silent:true,segments:[],tooLong:true} : {silent:false,segments}
+  }
   if (Array.from(trimmed).length <= MAX_TEXT) {
-    const protectedText = /https?:\/\/|更正|改成|改为|取消|作废|原定|原来|其实|不是|(?:\d|[一二三四五六七八九十])点|[￥$]|金额|\x60/.test(trimmed)
+    const protectedText = trimmed.includes('\n') || /https?:\/\/|更正|改成|改为|取消|作废|原定|原来|其实|不是|(?:\d|[一二三四五六七八九十])点|[￥$]|金额|\x60/.test(trimmed)
     const split = allowSegments && !protectedText && parts.length >= 2 && rng() < HUMANIZE_DEFAULTS.segmentProb
     const pieces = split ? splitSegments(trimmed) : [trimmed]
     return { silent: false, segments: pieces.map(s =>

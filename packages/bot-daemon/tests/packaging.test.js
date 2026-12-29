@@ -30,7 +30,7 @@ describe('packaging：core 包', () => {
   it('不是 private，字段齐全', () => {
     expect(pkg.private).not.toBe(true)
     expect(pkg.name).toBe('kuoluosaigai-bot-core')
-    expect(pkg.version).toBe('0.5.0')
+    expect(pkg.version).toBe('0.6.0')
     expect(pkg.description).toBeTruthy()
     expect(pkg.license).toBe('UNLICENSED')
     expect(pkg.engines.node).toBeTruthy()
@@ -63,7 +63,7 @@ describe('packaging：daemon 包', () => {
   it('不是 private，字段齐全', () => {
     expect(pkg.private).not.toBe(true)
     expect(pkg.name).toBe('kuoluosaigai-bot-daemon')
-    expect(pkg.version).toBe('0.5.0')
+    expect(pkg.version).toBe('0.6.0')
     expect(pkg.description).toBeTruthy()
     expect(pkg.license).toBe('UNLICENSED')
     expect(pkg.engines.node).toBe('>=22')
@@ -88,7 +88,7 @@ describe('packaging：daemon 包', () => {
   })
 
   it('依赖 core 用确定范围而不是 *（发布顺序：core → daemon）', () => {
-    expect(pkg.dependencies['kuoluosaigai-bot-core']).toBe('^0.5.0')
+    expect(pkg.dependencies['kuoluosaigai-bot-core']).toBe('^0.6.0')
     expect(pkg.private).not.toBe(true)
   })
 

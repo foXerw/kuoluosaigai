@@ -13,7 +13,7 @@
   </label>
   <details>
     <summary>模型能力、服务商与独立单价</summary>
-    <p>切换服务商后，对话、资料和附件可能发给它。请确认授权。共用接口协议，价格留空沿用预算单价。</p>
+    <p>切换服务商后，对话、资料和附件可能发给它。请确认授权。协议留空沿用主模型设置，价格留空沿用预算单价。</p>
     <div v-for="(title, key) in {base:'主模型',advanced:'进阶模型',fallback:'备用模型'}" :key="key">
       <label>{{ title }}输入能力
         <select v-model="settings[key+'Media']">
@@ -22,6 +22,12 @@
         </select>
       </label>
       <template v-if="key!=='base'">
+        <label>{{ title }}接口
+          <select v-model="settings[key+'Protocol']">
+            <option value="">与主模型相同</option><option value="chat">Chat · max_tokens</option>
+            <option value="completion">Chat · max_completion_tokens</option><option value="responses">Responses</option>
+          </select>
+        </label>
         <label>{{ title }}服务商
           <select v-model="settings[key+'Provider']"><option value="">与主模型相同</option>
             <option v-for="p in providers" :key="p.id" :value="p.id">{{ p.name }} · {{ p.id }}</option>

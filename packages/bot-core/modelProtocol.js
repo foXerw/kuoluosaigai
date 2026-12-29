@@ -2,6 +2,23 @@
 // headers or prompts into error objects or remote diagnostics.
 export function requestFor({ protocol, model, temperature, messages, stream, maxTokens }) {
   const body = { model }
+  // A retry may switch between Chat and Responses. Rebuild only attachment
+  // parts, keeping the exact same question and authorized evidence.
+  if(messages.some(m=>Array.isArray(m.content))) messages=messages.map(message=>{
+    if(!Array.isArray(message.content)) return message
+    const content=message.content.map(part=>{
+      if(protocol==='responses') {
+        if(part.type==='text') return {type:'input_text',text:part.text}
+        if(part.type==='image_url') return {type:'input_image',image_url:part.image_url.url}
+        if(part.type==='input_audio') throw Error('Responses 不支持音频输入')
+      } else {
+        if(part.type==='input_text') return {type:'text',text:part.text}
+        if(part.type==='input_image') return {type:'image_url',image_url:{url:part.image_url}}
+      }
+      return part
+    })
+    return {...message,content}
+  })
   if (protocol === 'responses') {
     body.input = messages
     body.store = false

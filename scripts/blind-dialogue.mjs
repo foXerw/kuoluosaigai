@@ -20,11 +20,12 @@ if (action==='prepare' && dir && left && right) {
   const rows=a.map((record,i)=>{
     const pair=[record,b[i]]
     if (!record.question || typeof record.question!=='string' || record.question!==b[i].question ||
-      pair.some(r=>typeof r.reply!=='string'||(r.delivered!==undefined &&
-       (!Array.isArray(r.delivered)||r.delivered.some(s=>typeof s!=='string'))))) throw Error('请核对第 '+(i+1)+' 对样本')
+      ['model','dryRun','temperature','maxTokens','limit','priceIn','priceOut'].some(k=>record[k]!==b[i][k]) ||
+      pair.some(r=>typeof r.reply!=='string'||[r.delivered,r.planned].some(parts=>parts!==undefined &&
+       (!Array.isArray(parts)||parts.some(s=>typeof s!=='string'))))) throw Error('请核对第 '+(i+1)+' 对样本')
     const swap=randomInt(2)===1
     map.push({id:i+1,swap})
-    const [A,B]=(swap?pair.reverse():pair).map(r=>r.delivered?.join('\n')??r.reply)
+    const [A,B]=(swap?pair.reverse():pair).map(r=>r.delivered?.join('')??r.planned?.join('')??r.reply)
     return {id:i+1,question:record.question,A,B,natural:null,role:null,tone:null,correct:null}
   })
   mkdirSync(dir,{mode:0o700})

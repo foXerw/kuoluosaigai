@@ -2,6 +2,7 @@
 // output contains aggregate metrics and failing row numbers, never text.
 import { readFileSync } from 'node:fs'
 import { createConversation, routeTurn } from '../packages/bot-core/conversation.js'
+import { intentFor } from '../packages/bot-core/intent.js'
 import { planReply } from '../packages/bot-core/humanize.js'
 import { buildSystemPrompt, buildTranscriptMessages } from '../packages/bot-core/prompt.js'
 
@@ -60,6 +61,19 @@ for (const [i, sample] of ['[沉默]', '到时候见！', '明天。一起看日
 // conservative around negations. They do not attempt to judge all semantics.
 const normalize = s => s.normalize('NFKC').replace(/[（(](笑|草|不是)[）)]/gu, '').replace(/[\s。！？!?，,.]/gu, '').toLowerCase()
 scenarios(check)
+const labels=JSON.parse(readFileSync(new URL('./dialogue-labels.json',import.meta.url),'utf8'))
+const calibration={samples:labels.length,falseAccept:0,falseReject:0,uncertain:0}
+for(const [i,[text,expected]] of labels.entries()) {
+  const match=eventMatches(text,{person:'小李',date:'周六',time:'九点',place:'西湖',status:'active'})
+  if(match!==expected) calibration[match?'falseAccept':'falseReject']++
+  if(/[?？]|待确认|是否/.test(text)) calibration.uncertain++
+  check('人工标注校准',i+1,match===expected)
+}
+console.log('标注校准（疑问及待确认句单列）',JSON.stringify(calibration))
+for(const [i,verb] of ['说明','列出','解释','总结','分析','列举','整理','比较','用清单展示','分三点写出'].entries()) {
+  const task=intentFor({frame:{text:'请'+verb+'缓存的三个好处'}})
+  check('任务改写',i+1,task.detail && task.task && !task.instruction.includes('不要解释'))
+}
 session.observe(first)
 session.observe({ ...first, text: '更正，改成九点去西湖' })
 frames.forEach(session.observe)
@@ -78,11 +92,14 @@ if (process.argv[2]) {
     const valid = row && typeof row.reply === 'string' && ['reply', 'silent'].includes(row.expected) &&
       ['required', 'forbidden'].every(key => row[key] === undefined ||
         (Array.isArray(row[key]) && row[key].every(v => typeof v === 'string' && v.trim()))) &&
-      (row.delivered === undefined || (Array.isArray(row.delivered) && row.delivered.every(s => typeof s === 'string'))) &&
+      [row.delivered,row.planned].every(a=>a===undefined || (Array.isArray(a) && a.every(s=>typeof s==='string'))) &&
       (row.expectedTarget === undefined || (typeof row.expectedTarget === 'string' && typeof row.target === 'string')) &&
+      (row.expectedSpeakers === undefined || [row.expectedSpeakers,row.speakers].every(a=>Array.isArray(a) &&
+        a.every(n=>typeof n==='string' && n.trim()))) &&
       (row.previous === undefined || typeof row.previous === 'string')
     if (!valid) throw new Error('样本格式错误，行号 ' + (i + 1))
-    const segments = row.delivered || [row.reply]
+    const segments = row.delivered || row.planned || [row.reply]
+    if (row.expectedSpeakers) check('样本 · 发言顺序',i+1,JSON.stringify(row.expectedSpeakers)===JSON.stringify(row.speakers))
     const text = segments.join('').trim()
     if (row.expectedTarget !== undefined) check('样本 · 回复对象', i + 1, row.target === row.expectedTarget)
     if (row.delivered) check('样本 · 送达完整', i + 1, row.expected === 'silent' ||

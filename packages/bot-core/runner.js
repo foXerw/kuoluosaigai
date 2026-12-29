@@ -1,3 +1,6 @@
+import { chunksOf, lookup } from './recall.js'
+import { roomArchive } from './roomArchive.js'
+import { deliveryTracker, minuteWindow } from './delivery.js'
 import { intentFor } from './intent.js'
 import { studioActions } from './studio.js'
 import { charge, amount, units } from './money.js'
@@ -41,10 +44,10 @@ import { validBudget, estimatedCost, reasonText } from './budget.js'
 // （mergeHistory 已随包内化为例行相对导入 ./historyMerge.js，spec B2 白名单使命完成）。
 
 import { createContextBuffer } from './buffer.js'
-import { requestId } from './requestId.js'
+import { between, dispatchReply } from './outbox.js'
 import { createRhythm, trailingFamilyStreak, RHYTHM_DEFAULTS } from './rhythm.js'
-import { buildSystemPrompt, clampText, MAX_TEXT } from './prompt.js'
-import { planReply, isSilence, sampleTargetLength, HUMANIZE_DEFAULTS } from './humanize.js'
+import { buildSystemPrompt } from './prompt.js'
+import { sampleTargetLength, HUMANIZE_DEFAULTS } from './humanize.js'
 import { chatCompletion, LlmError } from './llm.js'
 import { createBotConnection } from './connection.js'
 import { mergeHistory, collectHistoryResponse, historyReply, HISTORY_RES_MAX } from './historyMerge.js'
@@ -58,10 +61,6 @@ const defaultSleep = (ms) =>
   new Promise((resolve) => {
     setTimeout(resolve, ms)
   })
-
-function between(rng, [lo, hi]) {
-  return Math.min(hi, lo + Math.floor(rng() * (hi - lo + 1)))
-}
 
 /**
  * 创建单 bot 编排器。
@@ -108,7 +107,7 @@ export function createBotRunner({
   providerCurrent = () => true,
   onLateUsage,
   spending,
-  sharedBudget, claim, offer, roster, resolveProvider, readPins, savePins,
+  sharedBudget, claim, offer, roster, resolveProvider, readPins, savePins, readEvents, saveEvents,
   onDiagnostic,
   onState,
   onEvent,
@@ -117,8 +116,10 @@ export function createBotRunner({
   humanizeRng = Math.random, // P4：独立随机流，避免扰动 rhythm 的注入 rng 序列
 }) {
   const generation = { ...generationDefaults, ...bot.generation }
+  const permitted = room=>!generation.allowedRooms || generation.allowedRooms.split(/\s+/).includes(room)
   const routes = router({ bot, provider, resolveProvider, settings:generation, now })
-  const conversation = createConversation({ now, name: bot.name, roster, memory: generation.memory })
+  const archive=roomArchive({now,readEvents,saveEvents})
+  const conversation = createConversation({ archive, now, name: bot.name, roster, memory: generation.memory })
   const buffer = createContextBuffer()
   const badge = `BOT·${String(bot.name ?? '').slice(0, 12)}` // 全局约束：人格名 ≤12 截断
   // P4：few-shot 随 humanize 开关走——humanize:false 的直连消费者拿到逐字节旧 system prompt。
@@ -183,6 +184,11 @@ export function createBotRunner({
   // cannot be displayed, the room changed or the runner has since stopped.
   function accountCompletion({ promptTokens, completionTokens }) {
     const usage = { promptTokens, completionTokens }
+    const bill=activeJob?.totals
+    if(bill) {
+      if(!requestPrices || !promptTokens || !completionTokens) bill.unknown=true
+      else bill.units+=charge(requestPrices,usage)
+    }
     const totals = spending?.record(usage, requestPrices)
     if (budget) totalCharge += charge(requestPrices || budget, usage)
     if (started && spending) onDiagnostic?.({ spending: totals, spendingError: !totals })
@@ -243,19 +249,22 @@ export function createBotRunner({
   let speaking = false
   let controller
   let retryAfter = 0
-  let activeLease
-  function cancelGeneration() {
-    activeLease?.release()
-    roomEpoch++
-    clearQueue()
+  function cancelGeneration(clearPending = true) {
+    delivery.interrupt()
+    if(clearPending) { roomEpoch++; clearQueue() }
     if (!speaking) return
     controller?.abort()
     onDiagnostic?.({ generating: false, partial: '', generatedChars: 0 })
   }
   const queue = []
   let wake
+  function queueNotice(job,phase) {
+    if(humanize && joined && job?.direct && job.frame?.id && job.frame.roomId===connection.currentRoomId)
+      connection.send({type:'responding',roomId:job.frame.roomId,id:job.frame.id,phase,active:phase==='queued'})
+  }
   function clearQueue() {
     clearTimeout(wake)
+    for(const job of queue) queueNotice(job,'cancelled')
     if (queue.length) onDiagnostic?.({ queued: 0 })
     queue.length = 0
   }
@@ -269,7 +278,19 @@ export function createBotRunner({
   const recentAnswers = () => answers.filter(t => !conversation.obsolete(t.frame))
   let lastAnswer = null
   const tools = studioActions({
-    conversation, readPins, savePins, protocol: generation.protocol,
+    conversation, archive, readPins, savePins, protocol: 'chat',
+    candidates(question) {
+      const lexical=lookup(generation.knowledge,question)
+      return {lexical,rows:[...new Set([...lexical,...chunksOf(generation.knowledge)])].slice(0,40)}
+    },
+    destinations(job) {
+      if(!permitted(connection.currentRoomId)) throw Error('此房间未获准调用模型')
+      const {main,backup}=routes.select({...job,manual:true})
+      return [main,backup].filter(Boolean).map(profile=>{
+        const url=new URL(profile.provider.baseUrl)
+        return {host:url.origin,model:profile.model}
+      })
+    },
     room: () => joined ? connection?.currentRoomId : null,
     available: () => started && joined && !speaking && !queue.length && !paused() && canRun(),
     changed: () => patch({ rev: ++rev }),
@@ -279,44 +300,37 @@ export function createBotRunner({
         (sharedBudget?.inspect?.()?.code) || (!job.retry && lastSentAt != null && now() - lastSentAt < RHYTHM_DEFAULTS.minGapMs)) {
         throw Error('请检查费用、静默时段和 8 秒发言间隔')
       }
+      if(!permitted(connection.currentRoomId)) throw Error('此房间未获准调用模型')
       routes.select(job)
       if (!kick({ ...job, thinkMs: 0 })) throw Error('稍后再试')
     },
   })
-  const pendingEcho = new WeakMap()
-  function settleEcho(frame, rejected = false) {
-    if (!frame.requestId) return
-    const rows = buffer.all()
-    const index = rows.findIndex(row => pendingEcho.get(row)?.receipt === frame.requestId)
-    if (index < 0) return
-    const local = rows[index]
-    if (!rejected) {
-      if (frame.text !== local.text || frame.badge !== local.badge ||
-        typeof frame.id !== 'string' || !frame.id || !Number.isFinite(frame.ts)) return
-      rows[index] = { ...local, id: frame.id, ts: frame.ts, ...(frame.replyTo ? { replyTo: frame.replyTo } : {}) }
-      const { turn } = pendingEcho.get(local)
-      if (!turn.confirmed) {
-        turn.confirmed = true
-        conversation.replied(turn.frame)
-        if ((turn.frame || turn.manual) && !conversation.obsolete(turn.frame)) {
-          answers.push(turn)
-          answers.sort((a,b)=>b.id-a.id)
-          answers.length = Math.min(8, answers.length)
-          lastAnswer = recentAnswers().find(a=>a.frame)
-          onDiagnostic?.({ visibleLatencyMs: Math.max(0, now() - turn.began) })
-        }
+  const minute = minuteWindow(now)
+  let batch=false
+  let activeJob
+  const delivery = deliveryTracker({
+    buffer,
+    confirmed(turn) {
+      rateStreak=0
+      conversation.replied(turn.frame)
+      if ((turn.frame || turn.manual) && !conversation.obsolete(turn.frame)) {
+        answers.push(turn)
+        answers.sort((a,b)=>b.id-a.id)
+        answers.length=Math.min(8,answers.length)
+        lastAnswer=recentAnswers().find(a=>a.frame)
+        onDiagnostic?.({visibleLatencyMs:Math.max(0,now()-turn.began)})
       }
-      turn.delivered.push(frame.text)
-      turn.ids.push(frame.id)
-      rateStreak = 0 // Only an accepted message breaks a streak of rejections.
-    } else {
-      rows.splice(index, 1)
-      session = { ...session, messages: Math.max(0, session.messages - 1) }
-    }
-    buffer.replace(rows)
-    rev++
-    patch(rejected ? { rev, session: { ...session } } : { rev })
-  }
+    },
+    changed(lost) {
+      if(lost) session={...session,messages:Math.max(0,session.messages-lost)}
+      patch({rev:++rev,...(lost ? {session:{...session}} : {})})
+    },
+    problem(code) {
+      onDiagnostic?.({deliveryError:code})
+      if(activeJob) activeJob.result=code
+    },
+  })
+  const settleEcho=delivery.settle
 
   function patch(fields) {
     if (onState) onState({ rev, ...fields })
@@ -382,7 +396,7 @@ export function createBotRunner({
     // 协议红线（同 useChat）：绝不回给自家 selfId——服务器原路回显成环
     if (to == null || to === selfId) return
     if (frame.roomId !== connection.currentRoomId) return
-    const msgs = buffer.all().filter(row => !pendingEcho.has(row))
+    const msgs = buffer.all().filter(row => !delivery.isPending(row))
     if (!msgs.length) return
     const reply = historyReply(frame.roomId, to, msgs)
     if (reply) connection.send(reply)
@@ -445,9 +459,9 @@ export function createBotRunner({
     // gate 缺省 → 条件恒真，浏览器路径逐字节不变。
     if (decision && (!gate || gate.allowSpeak(mentions)) && !paused() && now() >= retryAfter) {
       const epoch = roomEpoch
-      const submit = done => started && joined && epoch === roomEpoch && !conversation.obsolete(frame) &&
-        kick({ idle: false, direct: mentions, thinkMs: decision.thinkMs, frame, done })
-      if (offer?.(frame, bot, mentions, submit)) return
+      const submit = (done, attempts) => started && joined && epoch === roomEpoch && !conversation.obsolete(frame) &&
+        kick({ idle: false, direct: mentions, thinkMs: decision.thinkMs, frame, done, attempts })
+      if (offer?.(frame, bot, mentions, submit, roster?.(frame.roomId))) return
       if (!claim || claim(frame)) submit()
     }
   }
@@ -457,12 +471,18 @@ export function createBotRunner({
   // when any answer is delivered. Never replay after a room transition.
   function kick(job) {
     job.began = now()
+    if (!permitted(connection.currentRoomId)) {
+      onDiagnostic?.({deliveryError:'room'})
+      return false
+    }
     if (paused() || now() < retryAfter) return false
     if (job.direct) {
       const i = queue.findIndex(q => q.direct && q.frame?.nick === job.frame?.nick)
-      if (i >= 0) queue.splice(i, 1)
+      if (i >= 0) queueNotice(queue.splice(i,1)[0],'cancelled')
       if (queue.length >= 4) return false
-      queue.push({ ...job, until: now() + 60000 })
+      const delayed=speaking || (lastSentAt!=null && now()-lastSentAt<RHYTHM_DEFAULTS.minGapMs)
+      if(delayed) queueNotice(job,'queued')
+      queue.push({ ...job, until: Math.min(now() + 60000,job.attempts?.until??Infinity) })
       queue.sort((a, b) => Number(!!b.direct) - Number(!!a.direct))
     } else if (!queue.length) queue.push(job)
     else return false
@@ -475,7 +495,7 @@ export function createBotRunner({
     if (!started || !joined || paused() || now() < retryAfter || rhythm.cooldownRemaining()) return clearQueue()
     while (queue.length) {
       const next = queue[0]
-      if (now() > next.until || conversation.obsolete(next.frame)) { queue.shift(); continue }
+      if (now() > next.until || conversation.obsolete(next.frame)) { queueNotice(queue.shift(),'cancelled'); continue }
       const gap = lastSentAt == null ? 0 : RHYTHM_DEFAULTS.minGapMs - (now() - lastSentAt)
       if (gap > 0) {
         if (!next.direct) return clearQueue()
@@ -484,7 +504,7 @@ export function createBotRunner({
         return
       }
       queue.shift()
-      if (gate?.canDeliver && !gate.canDeliver(next.direct)) continue
+      if (gate?.canDeliver && !gate.canDeliver(next.direct)) { queueNotice(next,'limit'); continue }
       onDiagnostic?.({ queued: queue.length })
       void runJob(next).catch(() => {})
       return
@@ -493,6 +513,8 @@ export function createBotRunner({
   }
 
   async function runJob(job) {
+    activeJob=job
+    const totals=job.totals=job.attempts?.totals || {calls:0,units:0n}
     speaking = true
     controller = new AbortController()
     const signal = controller.signal
@@ -500,6 +522,7 @@ export function createBotRunner({
     let sent = false
     const responding = job.direct && job.frame?.id && humanize
       ? {type:'responding',roomId:connection.currentRoomId,id:job.frame.id} : null
+    let previewAt=-Infinity
     if (responding) connection.send({...responding, active:true})
     onDiagnostic?.({ intent: intent.type, deliveryError: null, generating: true, partial: '', generatedChars: 0, fallback: false, retryAfter: null })
     const epoch = roomEpoch
@@ -511,7 +534,7 @@ export function createBotRunner({
         ? Math.min(job.thinkMs * HUMANIZE_DEFAULTS.drowsyThinkFactor, RHYTHM_DEFAULTS.totalDelayCapMs)
         : job.thinkMs
       await sleep(thinkMs) // 思考延迟（注入 sleep：假时钟可停可推）
-      if (!started || epoch !== roomEpoch || conversation.obsolete(job.frame)) return // 等待期间停/切房 → LLM 都不必发
+      if (!started || signal.aborted || epoch !== roomEpoch || conversation.obsolete(job.frame)) return // 等待期间停/切房 → LLM 都不必发
 
       // P4：每轮抽一个目标字数（拟人分布），随 transcript 尾注注入；drowsy 压到 ≤8。
       const targetLen = humanize
@@ -519,18 +542,19 @@ export function createBotRunner({
         : null
       let res
       let requestedAt
-      let references = []
+      let references = [], matches = []
       let activeProfile
       try {
         const context = job.manual ? { frames: [], notes: 0, turns: 0 } : conversation.context({
-          roomId: connection.currentRoomId, frames: buffer.all(), self: nick,
+          roomId: connection.currentRoomId, frames: buffer.all().filter(row=>!delivery.isPending(row)), self: nick,
           focus: job.frame, idle: job.idle, chars: generation.contextChars,
         })
-        const {messages,refs} = composeTurn({ bot, job, room:connection.currentRoomId, nick, targetLen, drowsy,
-          intent, context, humanize, systemPrompt, generation, readPins,
+        const {main,backup} = routes.select(job)
+        const {messages,refs,matches:candidates} = composeTurn({ bot, job, room:connection.currentRoomId, nick, targetLen, drowsy,
+          intent, context, humanize, systemPrompt, generation:{...generation,protocol:main.protocol}, readPins,
           lastAnswer: conversation.obsolete(lastAnswer?.frame) ? null : lastAnswer })
         references = refs
-        const {main,backup} = routes.select(job)
+        matches = candidates
         const model = main.model
         const predicted = forecast(messages,generation)
         const estimate = generation.preflight ? predicted : undefined
@@ -538,8 +562,12 @@ export function createBotRunner({
         let partial = ''
         let chars = 0
         const send = pool => chatCompletion({
-          ...generation, provider:main.provider, model, fallbackProvider:backup?.provider, fallbackModel:backup?.model,
-          onFailure(fallback) { routes.observe(fallback ? backup.key : main.key, 0, true) },
+          retryAllowed: () => !job.attempts || (!job.attempts.handoff && job.attempts.remaining>0),
+          ...generation, protocol:main.protocol, fallbackProtocol:backup?.protocol, provider:main.provider, model, fallbackProvider:backup?.provider, fallbackModel:backup?.model,
+          onFailure(fallback,kind) {
+            if(!['server','rate'].includes(kind)) totals.unknown=true
+            routes.observe(fallback ? backup.key : main.key, 0, true)
+          },
           temperature: bot.temperature, messages,
           fetchImpl, sleep, signal,
           onDelta(delta) {
@@ -547,6 +575,10 @@ export function createBotRunner({
             chars += Array.from(delta).length
             if (partial.length < 560) partial = Array.from(partial + delta).slice(0, 280).join('')
             onDiagnostic?.({ partial, generatedChars: chars })
+            if (generation.shareDraft && responding && now()-previewAt>=300) {
+              previewAt=now()
+              connection.send({...responding,active:true,phase:'draft',preview:partial})
+            }
           },
           onRejected() {
             spending?.cancel?.()
@@ -555,10 +587,12 @@ export function createBotRunner({
           beforeRequest({ fallback }) {
             if (!started || epoch !== roomEpoch || conversation.obsolete(job.frame) || rhythm.cooldownRemaining() || !canRun()) throw new Error('Cancelled')
             if (gate?.canDeliver && !gate.canDeliver(job.direct)) throw new Error('Schedule changed')
+            if (!permitted(connection.currentRoomId)) throw Error('Room blocked')
             if (!providerCurrent()) {
               stop(reasonText('config'), true, 'config')
               throw new Error('Provider changed')
             }
+            if(job.attempts && (job.attempts.remaining<=0 || now()>=job.attempts.until)) throw Error('Request limit')
             activeProfile = fallback ? backup : main
             requestPrices = activeProfile.prices
             onDiagnostic?.({ modelUsed:activeProfile.model, estimatedRequest:requestPrices ? amount(charge(requestPrices,predicted)) : null })
@@ -570,6 +604,8 @@ export function createBotRunner({
               throw error
             }
             onDiagnostic?.({ fallback })
+            if(job.attempts) job.attempts.remaining--
+            totals.calls++
             requestedAt = now()
           },
         })
@@ -581,10 +617,12 @@ export function createBotRunner({
         // 契约只认 LlmError，不拼其 detail/响应体/请求配置（红线 B9/A3 不许 widening）。
         if (!activeProfile && !signal.aborted && err.message?.includes('服务商')) onDiagnostic?.({ deliveryError:'provider' })
         if (err instanceof LlmError && err.usage) accountCompletion(err.usage)
+        else if(activeProfile && !['rate','server'].includes(err.kind)) totals.unknown=true
         if (!started || signal.aborted || epoch !== roomEpoch) {
           if (started && periodic && spending?.inspect().code === 'unsettled') checkPeriod(spending.inspect())
           return
         }
+        job.result='failed'
         if (err instanceof LlmError) {
           onDiagnostic?.({ lastErrorKind: err.kind, consecutiveFailures: ++failures })
           if (failures >= 3) {
@@ -606,99 +644,35 @@ export function createBotRunner({
         lastSuccessAt: completed, consecutiveFailures: 0 })
       if (epoch !== roomEpoch) return
 
-      let segments
-      if (conversation.obsolete(job.frame)) return
-      if (job.source && !isSilence(res.text)) res.text += '\n参考 ' + job.source.url
-      if (humanize) {
-        // 沉默 → 整轮不发送、不记账、不掷 typing/afk（预算按“实际发出的消息”计）。
-        // drowsy 时不拆段：迷糊的人不会连珠炮。
-        const plan = planReply(res.text, { rng: humanizeRng, targetLen, allowSegments: !drowsy })
-        if (plan.tooLong) onDiagnostic?.({ deliveryError: 'too-long' })
-        if (plan.silent) return
-        segments = plan.segments
-      } else {
-        const text = clampText(res.text) // B6：发送前必截（llm 只 trim 不截断）
-        segments = text ? [text] : []
-      }
-      if (!segments.length) return
-
-      if (segments.length > (gate?.remaining?.() ?? Infinity)) {
-        if (Array.from(res.text).length > MAX_TEXT) { onDiagnostic?.({deliveryError:'limit'}); return }
-        segments = [res.text]
-      }
-      const turn = { id: synthSeq + 1, frame: job.frame, confirmed: false, delivered: [], ids:[], votes:new Map(),
-        began: job.began, references, manual: job.manual ? { question: job.question, source: job.source,
-          requiresFile: !!(job.media || job.documentText), follow: job.follow } : null }
-      const typing = humanize && intent.fast && !drowsy ? 0 : rhythm.typingDelay(segments.join('').length)
-      // 合计封顶 Math.min(think+typing, 15000)：第二段只补差值（drowsy 用加长后的 thinkMs）
-      await sleep(Math.max(0, Math.min(typing, RHYTHM_DEFAULTS.totalDelayCapMs - thinkMs)))
-      if (!started || epoch !== roomEpoch) return
-      // rate 帧可能在 think/typing 期间到达：进入发送循环前就复查冷却，首段也不硬发。
-      if (rhythm.cooldownRemaining()) return
-      // B7 双保险其二：触发帧所在房必须仍是当前房
-      if (job.frame && job.frame.roomId !== connection.currentRoomId) return
-
-      if (gate?.reserve) {
-        if (segments.length > gate.remaining() && Array.from(res.text).length <= MAX_TEXT) segments = [res.text]
-        activeLease = gate.reserve(segments.length, job.direct)
-        if (!activeLease) { onDiagnostic?.({ deliveryError: 'limit' }); return }
-      }
-      let afkRolled = false
-      for (let i = 0; i < segments.length; i++) {
-        if (i > 0) {
-          // 段间拟人停顿（spec §10.2“间隔抽延迟”）：固定 8s minGap 管不到同一轮的连发，
-          // 由 350–1200ms 的短停顿制造“想到一句发一句”的节奏。
-          await sleep(between(humanizeRng, HUMANIZE_DEFAULTS.segmentGapMs))
-          // 每段前复查：停机/切房/换房/被 rate 冷却——剩余段一律不发，绝不把旧房的话
-          // 带进新房，也不在限速冷却中硬发。
-          if (!started || epoch !== roomEpoch) return
-          if (job.frame && job.frame.roomId !== connection.currentRoomId) return
-          if (rhythm.cooldownRemaining()) return
-        }
-        const text = Array.from(segments[i] || '').slice(0, 280).join('')
-        if (!text) continue
-        // Synchronous final check and activity accounting for every segment.
-        if (!started || !canRun() || conversation.obsolete(job.frame) || (activeLease ? !activeLease.take() : gate?.canDeliver && !gate.canDeliver(job.direct))) return
-        const receipt = requestId()
-        const roomId = connection.currentRoomId
-        if (!connection.send({ type: 'message', roomId, requestId: receipt, text, badge, ...(job.direct && job.frame?.id ? { replyTo: job.frame.id } : {}) })) return // 非 open 静默放弃
-
-        // —— 每段发送成功各自记账 ——
-        sent = true
-        lastSentAt = now() // 终审 #5：排队轰炸防御的锚点
-        synthSeq += 1
-        const local = {
-          type: 'message',
-          id: `local-${bot.id}-${synthSeq}`,
-          ts: lastSentAt,
-          roomId,
-          nick,
-          badge,
-          text,
-        }
-        pendingEcho.set(local, { receipt, turn })
-        buffer.push(local)
-        rev += 1
-        // 小时计数/最小间隔逐条推进；AFK 骰整轮只掷一次（分段是一个社交动作）。
-        rhythm.noteSpoken({ rollAfk: !afkRolled })
-        afkRolled = true
-        session = { ...session, messages: session.messages + 1 }
-        hourCount = rhythm.status().hourCount
-        patch({ rev, session: { ...session }, hourCount })
-        pushStatus()
-        // 自家消息 = 家族活动（终审 #7）：调度器对家族消息走 max 语义，不腰斩 idle 长窗
-        // R12：sent:true 是全局小时闸的计数判别位——只在发送侧自报这里出现；
-        // 观察路径不带此键。family 的调度语义不因 sent 增减而改变（sent 仅供计数）。
-        // 分段时逐条发事件：全局小时闸按“消息条数”记账，不是按“LLM 轮次”。
-        onEvent?.('activity', { roomId: connection.currentRoomId, family: true, sent: true })
-      }
+      await dispatchReply({
+        job, res, references, matches, sequence:synthSeq+1, humanize, humanizeRng, targetLen,
+        drowsy, intent, rhythm, thinkMs, sleep, minute, gate, connection, badge, batch,
+        responding, signal, now, onDiagnostic, canRun, delivery,
+        current:()=>started && joined && epoch===roomEpoch && !signal.aborted &&
+          !rhythm.cooldownRemaining() && !conversation.obsolete(job.frame) &&
+          (!job.frame || job.frame.roomId===connection.currentRoomId),
+        wrote({roomId,text,index}) {
+          sent = true
+          lastSentAt = now()
+          const local = { type:'message', id:'local-'+bot.id+'-'+(++synthSeq),
+            ts:lastSentAt, roomId, nick, badge, text }
+          buffer.push(local)
+          rhythm.noteSpoken({rollAfk:index===0})
+          session = { ...session, messages:session.messages+1 }
+          hourCount = rhythm.status().hourCount
+          patch({ rev:++rev, session:{...session}, hourCount })
+          pushStatus()
+          onEvent?.('activity', { roomId, family:true, sent:true })
+          return local
+        },
+      })
     } finally {
+      if(started) onDiagnostic?.({turnCalls:totals.calls,turnCost:totals.unknown ? null : amount(totals.units)})
+      activeJob=null
       if (responding && started && joined && connection.currentRoomId === responding.roomId)
-        connection.send({...responding,active:false})
-      activeLease?.release()
-      activeLease = null
+        connection.send({...responding,active:false,phase:job.result || (signal.aborted ? 'cancelled' : undefined)})
       controller = null
-      if (started) onDiagnostic?.({ generating: false, partial: '', generatedChars: 0 })
+      if (started) onDiagnostic?.({ waitingUntil:null,generating: false, partial: '', generatedChars: 0 })
       speaking = false
       job.done?.(sent ? 'sent' : signal.aborted || epoch !== roomEpoch ? 'cancel' : 'pass')
       if (queue.length) drain()
@@ -709,10 +683,24 @@ export function createBotRunner({
     if (!started || !frame || typeof frame.type !== 'string' || transport !== 'open') return
     if (!joined && !['assign', 'joined', 'join-error', 'rate'].includes(frame.type)) return
     switch (frame.type) {
+      case 'stop-reply': {
+        if(connection.currentRoomId!==frame.roomId || !frame.id) return
+        if (activeJob?.direct && activeJob.frame?.id===frame.id) cancelGeneration(false)
+        else {
+          const index=queue.findIndex(job=>job.direct && job.frame?.id===frame.id)
+          if(index>=0) {
+            queueNotice(queue.splice(index,1)[0],'cancelled')
+            onDiagnostic?.({queued:queue.length})
+          }
+        }
+        return
+      }
       case 'opinion': {
         if (frame.roomId !== connection.currentRoomId || !Number.isSafeInteger(frame.from)) return
         const answer = recentAnswers().find(a=>a.ids.includes(frame.id))
-        if (!answer) return
+        const accepted=!!answer && (frame.rating==='clear' || answer.votes.size<100 || answer.votes.has(frame.from))
+        connection.send({type:'opinion-result',roomId:frame.roomId,id:frame.id,to:frame.from,accepted})
+        if (!accepted) return
         if (frame.rating === 'clear') answer.votes.delete(frame.from)
         else if (['good','bad'].includes(frame.rating) && (answer.votes.size < 100 || answer.votes.has(frame.from))) answer.votes.set(frame.from,frame.rating)
         patch({rev:++rev})
@@ -727,6 +715,7 @@ export function createBotRunner({
         return
       case 'joined':
         if (frame.roomId !== connection.currentRoomId) return
+        batch=frame.batch===true
         clearAdmission()
         joined = true
         selfId = frame.selfId
@@ -754,8 +743,6 @@ export function createBotRunner({
         if (!joined) return handleJoinError({ reason: 'rate' })
         settleEcho(frame, true)
         cancelGeneration()
-        roomEpoch++ // Cancel queued work, thinking, retries and unsent segments.
-        clearQueue()
         rhythm.penalize()
         rateStreak += 1
         if (rateStreak >= RATE_STOP_AT) {
@@ -782,11 +769,10 @@ export function createBotRunner({
     transport = next
     if (!started) return
     if (next === 'closed') {
+      minute.reset()
       joined = false
       selfId = null
       cancelGeneration()
-      roomEpoch++
-      clearQueue()
       clearAdmission()
       clearJoinRetry()
       closeHistoryWindow()
@@ -854,8 +840,6 @@ export function createBotRunner({
     clearTimeout(coolingTimer)
     joined = false
     clearAdmission()
-    roomEpoch += 1 // 在途 runJob 回来即作废
-    clearQueue()
     cancelGeneration()
     lastAnswer = null
     answers.length = 0
@@ -873,13 +857,11 @@ export function createBotRunner({
     if (!started || !connection) return
     if (typeof roomId !== 'string' || roomId === '') return
     cancelGeneration()
-    roomEpoch += 1 // B7：在途响应即刻作废
     joined = false
     joinErrors = 0
     clearJoinRetry()
     if (transport === 'open') awaitAdmission()
     pushStatus()
-    clearQueue()
     closeHistoryWindow()
     lastAnswer = null
     answers.length = 0

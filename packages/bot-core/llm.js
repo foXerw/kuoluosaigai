@@ -1,7 +1,7 @@
 import { requestFor, usageOf, responseText, readStream } from './modelProtocol.js'
 
 // At most one retry. An explicit overload/rejection can use the configured
-// same-provider fallback. Do not retry malformed or interrupted streams.
+// fallback, including a different protocol. Do not retry malformed or interrupted streams.
 // - 安全红线 B9/A3：apiKey 只出现在 fetch 的 Authorization 头；LlmError 的 message、
 //   自有属性、JSON.stringify 结果不得含 key——detail 只放状态码/err.name 等安全摘要，
 //   绝不放 response body 或请求配置。
@@ -104,8 +104,8 @@ export async function chatCompletion({
   messages,
   temperature = 0.9,
   timeoutMs = 30000,
-  retryDelayMs = 1000, fallbackProvider, onFailure,
-  protocol = 'chat', stream = false, maxTokens, fallbackModel, onDelta, signal,
+  retryDelayMs = 1000, retryAllowed, fallbackProvider, onFailure,
+  protocol = 'chat', fallbackProtocol, stream = false, maxTokens, fallbackModel, onDelta, signal,
   beforeRequest,
   onRejected,
   fetchImpl = globalThis.fetch,
@@ -116,21 +116,23 @@ export async function chatCompletion({
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) await sleep(retryDelayMs)
     if (signal?.aborted) throw new LlmError('cancelled')
-    const fallback = !!(fallbackModel && (fallbackModel !== model || fallbackProvider && fallbackProvider !== provider) && ['server', 'rate'].includes(lastError?.kind))
+    const fallback = !!(fallbackModel && (fallbackModel !== model || fallbackProtocol && fallbackProtocol!==protocol || fallbackProvider && fallbackProvider !== provider) && ['server', 'rate'].includes(lastError?.kind))
     const endpoint = fallback && fallbackProvider ? fallbackProvider : provider
     const base = String(endpoint.baseUrl).replace(/\/+$/, '')
     const headers = {'Content-Type':'application/json', Authorization:'Bearer '+endpoint.apiKey}
     const current = fallback ? fallbackModel : model
-    const { path, body } = requestFor({ protocol, model: current, temperature, messages, stream, maxTokens })
+    const wire = fallback && fallbackProtocol ? fallbackProtocol : protocol
+    const { path, body } = requestFor({ protocol:wire, model: current, temperature, messages, stream, maxTokens })
     beforeRequest?.({ fallback })
     try {
       return await requestOnce({ fetchImpl, url: base + path, headers, body, timeoutMs, onRejected,
-        protocol, stream, onDelta, signal })
+        protocol:wire, stream, onDelta, signal })
     } catch (err) {
       const llmError =
         err instanceof LlmError ? err : new LlmError('network', err && err.name ? String(err.name) : 'unknown')
       if (['cancelled', 'auth', 'bad-response'].includes(llmError.kind)) throw llmError
       onFailure?.(fallback, llmError.kind)
+      if (retryAllowed && !retryAllowed()) throw llmError
       lastError = llmError
     }
   }

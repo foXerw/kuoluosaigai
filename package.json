@@ -17,6 +17,8 @@
     "verify": "npm run lint && npm run build && npm test && npm run test:browser && npm run test:packages && npm run eval:bots",
     "eval:bots": "node scripts/eval-dialogue.mjs",
     "eval:blind": "node scripts/blind-dialogue.mjs",
+    "test:soak": "node scripts/soak-bots.mjs",
+    "eval:collect": "node scripts/collect-dialogue.mjs",
     "test:packages": "node scripts/check-packages.mjs",
     "test:browser": "node --test tests/chat.browser.mjs",
     "test:watch": "vitest",

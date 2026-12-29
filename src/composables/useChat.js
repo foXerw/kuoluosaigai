@@ -49,6 +49,10 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
     responding.value = null
     opinions.value = {}
   }
+  function stopReply() {
+    const reply=responding.value
+    if(canSend.value && reply?.active) sendFrame({type:'stop-reply',roomId:currentRoom.value,id:reply.id,bot:reply.bot})
+  }
   function vote(id, rating) {
     if (canSend.value) sendFrame({type:'opinion',roomId:currentRoom.value,id,rating})
   }
@@ -328,13 +332,14 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
         if (joined.value && frame.roomId === currentRoom.value && (frame.active ||
           (responding.value?.id === frame.id && responding.value?.nick === frame.nick))) {
           clearTimeout(typingTimer)
-          responding.value = frame.active ? {id:frame.id,nick:frame.nick} : null
-          typingTimer = setTimeout(()=>{responding.value=null},30000)
+          responding.value = frame.active || frame.phase ?
+            {id:frame.id,nick:frame.nick,bot:frame.bot,phase:frame.phase,active:frame.active,preview:frame.preview} : null
+          typingTimer = setTimeout(()=>{responding.value=null},['queued','waiting'].includes(frame.phase)?70000:frame.active?35000:6500)
         }
         break
       case 'opinion-sent':
         if (frame.roomId === currentRoom.value && typeof frame.id === 'string') {
-          opinions.value = Object.fromEntries([...Object.entries(opinions.value).filter(([id])=>id!==frame.id).slice(-99),[frame.id,frame.rating]])
+          opinions.value = Object.fromEntries([...Object.entries(opinions.value).filter(([id])=>id!==frame.id).slice(-99),[frame.id,(frame.acknowledged?'':'送达中-')+frame.rating]])
         }
         break
       case 'presence':
@@ -521,7 +526,7 @@ export function useChat(url, { badge = '', onReceipt, onMessage } = {}) {
   onBeforeUnmount(disconnect)
 
   return {
-    responding, opinions, vote,
+    responding, opinions, vote, stopReply,
     status,
     error,
     nick,

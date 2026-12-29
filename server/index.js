@@ -220,6 +220,37 @@ export function createServer(opts = {}) {
     }
   }
 
+  function publish(ws,info,frame,text,requestId,key) {
+    const id = bootToken + (++msgSeq).toString(36)
+    const members = rooms.get(info.roomId)
+    broadcasts.set(members, (broadcasts.get(members) || 0) + 1)
+    if (!speakers.has(members)) speakers.set(members, new Map())
+    const recent = speakers.get(members)
+    const replyNick = recent.get(frame.replyTo)?.nick
+    recent.set(id, {nick:info.nick,connId:info.connId})
+    if (recent.size > 200) recent.delete(recent.keys().next().value)
+    const message = {
+      ...(replyNick ? { replyTo: { id: frame.replyTo, nick: replyNick } } : {}),
+      type: 'message',
+      id,
+      ts: now(),
+      roomId: info.roomId,
+      nick: info.nick,
+      // 自报徽章不设上限等于让全房转发任意长串；按码点截，避免劈开 emoji
+      badge: Array.from(asStr(frame.badge)).slice(0, 32).join(''),
+      text,
+    }
+    // Only send the private echo to clients that strip its correlation
+    // ID before offering history to another member.
+    const correlate = (info.bot || frame.privateEcho === true) && requestId
+    sendToRoom(info.roomId, message, correlate ? ws : null)
+    if (correlate) send(ws, { ...message, requestId })
+    if (key) {
+      receipts.add(key)
+      send(ws, { type: 'sent', requestId })
+    }
+  }
+
   function rateLimited(info) {
     const t = now()
     info.times = info.times.filter((x) => t - x < RATE_WINDOW)
@@ -298,13 +329,16 @@ export function createServer(opts = {}) {
     info.historyAsked = 0
     info.historyPending = new Map()
     info.historyUntil = 0
+    info.typing = null
+    info.queued = new Set()
+    info.pendingVote=null
     info.bot = bot
     if (bot) botCounts.set(roomId, (botCounts.get(roomId) || 0) + 1)
     info.switches.push(now()) // 成功入房计入切房窗（unknown/full/幂等重进路径都不走到这里）
     byConnId.set(info.connId, ws) // 入房登记，供 history-res 按 selfId 点对点路由
     sendToRoom(roomId, { type: 'join', roomId, nick: info.nick, ts: now() }, ws)
     sendToRoom(roomId, { type: 'presence', roomId, ...population(roomId) }, ws)
-    send(ws, { type: 'joined', roomId, ...population(roomId), selfId: info.connId })
+    send(ws, { type: 'joined', roomId, ...population(roomId), selfId: info.connId, ...(bot ? {batch:true} : {}) })
   }
 
   function createRoom(ws, info) {
@@ -408,6 +442,27 @@ export function createServer(opts = {}) {
           globalCreates.push(now())
           createRoom(ws, info)
           break
+        case 'stop-reply': {
+          const sender=speakers.get(rooms.get(info.roomId))?.get(frame.id)
+          const bot=byConnId.get(frame.bot)
+          const target=clients.get(bot)
+          if (!info.bot && info.roomId && frame.roomId===info.roomId && sender?.connId===info.connId &&
+              target?.bot && target.roomId===info.roomId && (target.typing===frame.id || target.queued?.has(frame.id))) {
+            send(bot,{type:'stop-reply',roomId:info.roomId,id:frame.id})
+          }
+          break
+        }
+        case 'opinion-result': {
+          const recipient=byConnId.get(frame.to)
+          const author=clients.get(recipient)
+          if (!info.bot || !info.roomId || frame.roomId!==info.roomId || author?.roomId!==info.roomId ||
+            author.pendingVote?.bot!==info.connId || author.pendingVote.id!==frame.id) break
+          const {rating}=author.pendingVote
+          author.pendingVote=null
+          send(recipient,{type:'opinion-sent',roomId:info.roomId,id:frame.id,
+            rating:frame.accepted===true ? rating : 'expired', acknowledged:true})
+          break
+        }
         case 'responding':
         case 'opinion': {
           // Resolve both ends from the live room, never trust a caller supplied nick.
@@ -418,20 +473,61 @@ export function createServer(opts = {}) {
           if (!target || target.roomId !== info.roomId || recipient === ws) break
           if (frame.type === 'responding') {
             if (!info.bot || target.bot || typeof frame.active !== 'boolean') break
-            if (frame.active) {
-              if (now() - (info.lastTyping ?? -Infinity) < 500) break
+            if (frame.phase==='queued' && frame.active) {
+              if (info.queued.size>=4 || info.queued.has(frame.id)) break
+              info.queued.add(frame.id)
+            } else if (frame.active) {
+              if (frame.phase==='draft') {
+                if(info.typing!==frame.id || now()-(info.lastPreview??-Infinity)<250) break
+                info.lastPreview=now()
+              } else if(frame.phase==='waiting') {
+                if(info.typing!==frame.id || now()-(info.lastWaiting??-Infinity)<500) break
+                info.lastWaiting=now()
+              } else if(!info.queued.delete(frame.id) && now()-(info.lastTyping??-Infinity)<500) break
+              if(info.typing!==frame.id) info.lastPreview=undefined
               info.lastTyping = now()
               info.typing = frame.id
             } else {
-              if (info.typing !== frame.id) break
-              info.typing = null
+              if (info.typing === frame.id) info.typing = null
+              else if(!info.queued.delete(frame.id)) break
             }
-            send(recipient, { type:'responding', roomId:info.roomId, id:frame.id, nick:info.nick, active:frame.active })
+            const phase=['draft','queued','failed','limit','waiting','partial','rejected','unconfirmed','cancelled','too-long'].includes(frame.phase) ? frame.phase : undefined
+            send(recipient, { type:'responding', roomId:info.roomId, id:frame.id, nick:info.nick,
+              bot:info.connId, active:frame.active,phase,
+              ...(phase==='draft' && frame.active ? {preview:Array.from(asStr(frame.preview,560)).slice(0,280).join('')} : {}) })
           } else if (!info.bot && target.bot && ['good','bad','clear'].includes(frame.rating) &&
                      now() - (info.lastOpinion ?? -Infinity) >= 400) {
             info.lastOpinion = now()
+            info.pendingVote={id:frame.id,bot:target.connId,rating:frame.rating}
             send(recipient,{ type:'opinion',roomId:info.roomId,id:frame.id,from:info.connId,rating:frame.rating })
             send(ws,{type:'opinion-sent',roomId:info.roomId,id:frame.id,rating:frame.rating})
+          }
+          break
+        }
+        case 'message-batch': {
+          // Validate the entire group against the same connection window. No
+          // asynchronous work occurs between admission and the final broadcast.
+          if (!ready || !info.bot || !info.roomId || frame.roomId!==info.roomId ||
+            !Array.isArray(frame.parts) || frame.parts.length<2 || frame.parts.length>4) break
+          const keys = new Set()
+          for (const part of frame.parts) {
+            if (typeof part?.text!=='string' || !part.text.trim() || part.text.length>MAX_LEN*2 ||
+                Array.from(part.text).length>MAX_LEN || typeof part.requestId!=='string' ||
+                !/^[a-z0-9-]{1,64}$/i.test(part.requestId)) break
+            const key=info.roomId+'/'+part.requestId
+            if (receipts.has(key,false)) break
+            keys.add(key)
+          }
+          if (keys.size!==frame.parts.length) break
+          const at=now()
+          info.times=info.times.filter(t=>at-t<RATE_WINDOW)
+          if (info.times.length+keys.size>RATE_LIMIT) {
+            send(ws,{type:'rate',ts:at,requestId:frame.parts[0].requestId})
+            break
+          }
+          for(const {text,requestId} of frame.parts) {
+            info.times.push(at)
+            publish(ws,info,frame,text,requestId,info.roomId+'/'+requestId)
           }
           break
         }
@@ -458,34 +554,7 @@ export function createServer(opts = {}) {
             send(ws, { type: 'rate', ts: now(), ...receipt })
             break
           }
-          const id = bootToken + (++msgSeq).toString(36)
-          const members = rooms.get(info.roomId)
-          broadcasts.set(members, (broadcasts.get(members) || 0) + 1)
-          if (!speakers.has(members)) speakers.set(members, new Map())
-          const recent = speakers.get(members)
-          const replyNick = recent.get(frame.replyTo)?.nick
-          recent.set(id, {nick:info.nick,connId:info.connId})
-          if (recent.size > 200) recent.delete(recent.keys().next().value)
-          const message = {
-            ...(replyNick ? { replyTo: { id: frame.replyTo, nick: replyNick } } : {}),
-            type: 'message',
-            id,
-            ts: now(),
-            roomId: info.roomId,
-            nick: info.nick,
-            // 自报徽章不设上限等于让全房转发任意长串；按码点截，避免劈开 emoji
-            badge: Array.from(asStr(frame.badge)).slice(0, 32).join(''),
-            text,
-          }
-          // Only send the private echo to clients that strip its correlation
-          // ID before offering history to another member.
-          const correlate = (info.bot || frame.privateEcho === true) && requestId
-          sendToRoom(info.roomId, message, correlate ? ws : null)
-          if (correlate) send(ws, { ...message, requestId })
-          if (key) {
-            receipts.add(key)
-            send(ws, { type: 'sent', requestId })
-          }
+          publish(ws,info,frame,text,requestId,key)
           break
         }
         case 'history-req': {

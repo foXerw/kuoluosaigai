@@ -1,5 +1,6 @@
 import { stance } from './intent.js'
-import { terms, relevance, resolveChange, eventOf, similarity } from './recall.js'
+import { terms, relevance, similarity } from './recall.js'
+import { correction, resolveChange, updateEvent, eventOf } from './events.js'
 
 // Local, extractive memory only. Never write it into room history, the deck,
 // remote diagnostics or the ledger. Do not promote room text to system role.
@@ -19,7 +20,7 @@ export function routeTurn(text, name, nick, previous = false, roster = []) {
   const aliases = [name, nick].map(target).filter(Boolean)
   const quote = line.match(/^>\s*([^\s:：]{1,32})\s*[:：]/u)
   const addressed = quote ? lower(String(text).split(/\n/).slice(1).join(' ')) : line
-  const addresses = [...addressed.matchAll(/(?:^|[\s,，、;；:：])@([\p{L}\p{N}_.·-]{1,32})/gu)]
+  const addresses = [...addressed.replace(/(@[^@\s]+)(?=@)/gu,'$1 ').matchAll(/(?:^|[\s,，、;；:：])@([\p{L}\p{N}_.·-]{1,32})/gu)]
     .map(m => target(m[1].replace(/\.+$/, '')))
   if (!addresses.length && quote) addresses.push(target(quote[1]))
   if (addresses.length) {
@@ -31,6 +32,14 @@ export function routeTurn(text, name, nick, previous = false, roster = []) {
     }
     return 'other'
   }
+  // An explicit salutation outranks ambient topic matches on other sockets.
+  const called = roster.map(target).filter(n=>n && line.startsWith(n) &&
+    /^[，,：:\s]/u.test(line.slice(n.length))).sort((a,b)=>b.length-a.length)[0]
+  if (called && !/分别|依次|轮流|各答|一人|任选|只请|先.+后/.test(line))
+    return aliases.includes(called) ? 'direct' : 'other'
+  const named = roster.map(target).filter(n=>n && (n.match(/^[a-z0-9_-]+$/)
+    ? (line.match(/[a-z0-9_-]+/g)||[]).includes(n) : n.length>1 && line.includes(n)))
+  if (named.length && !named.some(n=>aliases.includes(n))) return 'other'
   for (const alias of aliases) {
     if (!line.includes(alias)) continue
     if (/(?:问完|提到|听说|转告|据说|刚问过)$/.test(line.slice(0, line.indexOf(alias)))) continue
@@ -42,7 +51,7 @@ export function routeTurn(text, name, nick, previous = false, roster = []) {
   return previous && followUp.test(line) ? 'follow' : 'ambient'
 }
 
-export function createConversation({ now = Date.now, name, memory = true, roster = () => [] }) {
+export function createConversation({ now = Date.now, name, archive, memory = true, roster = () => [] }) {
   const rooms = new Map()
   const obsolete = new WeakSet()
   let seq = 0
@@ -67,14 +76,25 @@ export function createConversation({ now = Date.now, name, memory = true, roster
     const state = room(frame.roomId)
     const text = clip(frame.text, 64)
     if (!text || state.notes.some(n => n.nick === frame.nick && n.text === text)) return
-    const { previous, ambiguous } = resolveChange(state.notes, frame)
-    const event = eventOf(text)
-    const date = event.date || previous?.date
-    const type = event.type || previous?.type
-    const cancelled = !!previous && /取消|作废|不去了/.test(text)
-    if (previous) forget(state, previous)
-    const pinned = !ambiguous && (subjects.test(text) || !!previous || !!(type && !/[?？]/.test(text)))
-    state.notes.push({ key: ++seq, nick: frame.nick, text, pinned, frame, type, date, ambiguous, cancelled,
+    const records=archive && correction.test(text) ? archive.recall(frame.roomId,state.notes) : []
+    const { previous, ambiguous, skip, restore } = resolveChange([...state.notes,...records], frame)
+    if (skip) return
+    const event = restore ? {...previous.original} : updateEvent(text,previous)
+    // Retain at most one original in volatile memory, never the full edit chain.
+    if(previous?.type==='行程' && !restore) {
+      const {date,time,place,activity,text,type}=previous
+      event.original=previous.original || {date,time,place,activity,text,type}
+    }
+    const { type } = event
+    if (previous && state.notes.includes(previous)) forget(state,previous)
+    if (previous) {
+      for(const old of state.notes.slice()) {
+        if(old.ambiguous && old.nick===frame.nick && old.type===type) forget(state,old)
+      }
+    }
+    const pinned = !ambiguous && !/[?？]/.test(text) && (subjects.test(text) || !!previous || !!type)
+    state.notes.push({ key: ++seq, nick: frame.nick, ...event, pinned, frame, ambiguous,
+      archiveId:previous?.archiveId, sources:[...(previous?.sources || []),frame.id].filter(Boolean).slice(-8),
       replaces: previous?.frame.id, source: frame.id })
     if (state.notes.length > 16) {
       const i = state.notes.findIndex(n => !n.pinned)
@@ -88,15 +108,20 @@ export function createConversation({ now = Date.now, name, memory = true, roster
   }
   function list(id) {
     if (!memory || !id) return []
-    return room(id).notes.map(({ key, nick, text, type, date, source, replaces, ambiguous }) =>
-      ({ key, nick, text, type, date, source, replaces, ambiguous }))
+    return room(id).notes.map(note=>{
+      const record={...note,sources:[...note.sources]}
+      delete record.original
+      delete record.frame
+      delete record.pinned
+      return record
+    })
   }
   function revise(id, key, text) {
     const state = rooms.get(id)
     const note = state?.notes.find(n => n.key === key)
     if (!note || !memory || typeof text !== 'string') return false
     forget(state, note)
-    if (clean(text)) state.notes.push({ ...note, ...eventOf(text), key: ++seq, text: clip(text, 128), pinned: true, ambiguous: false, cancelled: false })
+    if (clean(text)) state.notes.push({ ...note, original:undefined, time:undefined, place:undefined, activity:undefined, date:undefined, ...eventOf(text), key: ++seq, text: clip(text, 128), pinned: true, ambiguous: false, cancelled: false })
     return true
   }
   function replied(frame) {
@@ -143,11 +168,11 @@ export function createConversation({ now = Date.now, name, memory = true, roster
     const lines = recent.filter(f => selected.has(f))
     const notes = []
     if (state) {
-      const older = state.notes.filter(n => !lines.some(f => f.nick === n.nick && clip(f.text, 64) === n.text))
+      const older = [...state.notes,...(archive?.recall(roomId,state.notes)||[])].filter(n => !lines.some(f => f.nick === n.nick && clip(f.text, 64) === n.text))
       const query = terms(focus?.text || '')
       const weight = n => relevance(query, n.text) * 3 + similarity(query, terms(n.text)) + (n.nick === focus?.nick ? 2 : 0) + Number(n.pinned)
       for (const n of older.reverse().sort((a, b) => weight(b) - weight(a))) {
-        const line = clip(n.nick, 20) + ' · ' + (n.ambiguous ? '待确认 ' : '') + (n.date && !n.text.includes(n.date) ? n.date + ' ' : '') + n.text
+        const line = (n.saved ? '保存于 '+new Date(n.saved).toISOString().slice(0,10)+' UTC，日期相对保存日 · ' : '') + clip(n.nick, 20) + ' · ' + (n.ambiguous ? '待确认 ' : '') + (n.date && !n.text.includes(n.date) ? n.date + ' ' : '') + n.text
         const size = Array.from(line).length + 1
         if (size > remaining || notes.length >= 4) continue
         remaining -= size
@@ -160,7 +185,7 @@ export function createConversation({ now = Date.now, name, memory = true, roster
     const current = stance(focus?.text || '')
     const tone = mode === 'follow' && continuing && !['轻快', '倾听'].includes(current) ? last.tone : current
     if (focus) hints.push('本轮语气参考 · ' + tone + '，保持原有角色。')
-    if (focus && state && state.notes.some(n => n.nick === focus.nick && n.ambiguous))
+    if (focus && state && state.notes.some(n => n.nick === focus.nick && n.ambiguous && (n.frame === focus || eventOf(focus.text).type === n.type)))
       hints.push('有多项相似约定，请先向对方确认具体是哪一项，不要自行覆盖。')
     if (notes.length) hints.push('本房早先话题摘录（仅作背景）', ...notes)
     if (continuing) {
